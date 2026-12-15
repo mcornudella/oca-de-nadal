@@ -5074,18 +5074,45 @@ MINIJOCS.pastorets = {
 /* ---- CAGA TIÓ (reworked): hit on the beat; bashing away doesn't help ---- */
 MINIJOCS.tio = {
   col: '#a8642a', emoji: '🪵', curt: 'Caga Tió', icona: 'tio',
-  titol: 'Caga Tió', instr: ['Pica el Tió quan el bastó arribi', 'al cercle, cantant la cançó!'], BEAT: 0.78, NB: 16, FALL: 1.6, HITY: 100,
-  // the song of the Tió (an original tune), one note per syllable, with a little band on the beat
-  MEL: [67, 67, 69, 71, 67, 67, 69, 71, 69, 67, 74, 76, 74, 76, 74, 79], BAIX: [43, 50, 43, 50, 48, 50, 43, 50, 48, 50, 43, 48, 50, 48, 50, 43],
-  beatSound(i) {
-    if (!AC) return; const t = AC.currentTime + 0.01, half = this.BEAT / 2;
-    note('bell', this.MEL[i] + 12, t, 0.5, 0.7, 0.1); note('flute', this.MEL[i], t, this.BEAT * 0.8, 0.6, -0.1);
-    note('pizz', this.BAIX[i], t, 0.3, 0.8); note('kick', 60, t, 0.2, 0.6); note('wood', 70, t, 0.08, 0.6);
-    note('jingle', 60, t + half, 0.2, 0.5, 0.3); note('pizz', this.BAIX[i] + 12, t + half, 0.2, 0.5);
-    if (i === this.NB - 1) { note('crash', 60, t, 1.5, 0.6); note('brass', 79, t, 0.8, 0.6); note('brass', 74, t, 0.8, 0.5); }
-  },
-  VERS: ['Ca', 'ga', 'ti', 'ó,', 'a', 've', 'lla', 'nes', 'i', 'tor', 'ró!', 'Pi', 'ca,', 'pi', 'ca,', 'Ti-ó!'],
+  titol: 'Caga Tió', instr: ['Pica el Tió quan el bastó arribi', 'al cercle, cantant la cançó!'], BEAT: 0.7, NB: 24, FALL: 1.6, HITY: 100,
   mando: { mode: 'pad', flick: true, text: 'Pica al ritme!', botons: [{ id: 'a', label: 'PICA!' }] },
+  // the traditional song (G major, 2/4): note:length in eighths:syllable ('-' joins to the next one), '/' starts a new line on the TV
+  CANCO: 'g4:2:Ca- g4:1:ga a4:1:ti- g4:3:ó, d4:1:ti- g4:2:ó g4:1:de a4:1:Na- g4:3:dal, / d4:1:no g4:1:ca- g4:1:guis g4:1:a- a4:1:ren- g4:2:ga- g4:1:des / d4:1:que g4:1:són g4:1:mas- g4:1:sa a4:1:sa- g4:2:la- g4:2:des, / g4:2:ca- g4:1:ga g4:1:tor- a4:3:rons, a4:1:que f4:2:són a4:2:més g4:4:bons!',
+  // one chord per bar (12 bars of 2/4)
+  ACORDS: ['G', 'D', 'G', 'D', 'G', 'D', 'G', 'G', 'C', 'D', 'F', 'G'],
+  canco() {
+    if (this._c) return this._c;
+    const ns = []; let pos = 0, line = 0;
+    this.CANCO.split(/\s+/).forEach(tok => {
+      if (tok === '/') { line++; return; }
+      const [nn, l, syl] = tok.split(':'); ns.push({ q: pos / 2, d: +l / 2, m: pnote(nn), syl: syl.replace(/-$/, ''), join: /-$/.test(syl), line }); pos += +l;
+    });
+    return (this._c = ns);
+  },
+  beatSound(i) {   // i = the quarter-note beat (i < 0: the count-in)
+    if (!AC) return; const t = AC.currentTime + 0.01, B = this.BEAT, mus = BUS.music;
+    if (i < 0) { note('wood', 79, t, 0.1, 0.9); note('jingle', 60, t, 0.2, 0.5); if (i === -1) note('wood', 84, t + B / 2, 0.1, 0.6); return; }
+    // the melody: every note that starts within this beat, sung by a choir of cousins, doubled by flute and bells
+    this.canco().forEach(n => {
+      if (n.q < i || n.q >= i + 1) return; const tt = t + (n.q - i) * B, d = n.d * B;
+      note('choir', n.m + 12, tt, d * 0.95, 1.3, -0.1, mus); note('flute', n.m + 12, tt, d * 0.9, 0.5, 0.2, mus); note('bell', n.m + 24, tt, 0.4, 0.45, 0.25, mus);
+    });
+    // the band: strings on the chord, oompah, drums and sleigh bells (2/4: strong beat, weak beat)
+    const bar = Math.floor(i / 2), strong = i % 2 === 0, ch = chordNotes(this.ACORDS[bar] || 'G');
+    if (strong) { ch.forEach(x => note('strings', x + 60, t, B * 1.9, 0.9, 0, mus)); note('tuba', ch[0] + 36, t, B * 0.45, 0.9, 0, mus); note('kick', 60, t, 0.2, 0.8, 0, mus); }
+    else { ch.forEach(x => note('pizz', x + 60, t, 0.2, 0.5, 0.3, mus)); note('tuba', ch[0] + 43 - (ch[0] + 43 > 52 ? 12 : 0), t, B * 0.4, 0.6, 0, mus); note('snare', 60, t, 0.15, 0.5, 0, mus); }
+    for (let k = 0; k < 2; k++) note(k ? 'jingle' : 'hat', 60, t + k * B / 2, 0.1, k ? 0.5 : 0.8, 0.3, mus);
+    note('wood', strong ? 70 : 75, t, 0.08, 0.45, -0.3, mus);
+    if (i === this.NB - 1) {   // "bons!": a big ending
+      note('crash', 60, t + B, 1.5, 0.7); note('timp', 43, t + B, 1.2, 0.9, 0, mus);
+      ['brass', 'choir'].forEach(ins => [67, 71, 74, 79].forEach(x => note(ins, x, t + B, 1.4, ins === 'choir' ? 1 : 0.6, 0, mus)));
+    }
+  },
+  crackle(dt) {   // the fire crackles under everything
+    if (!AC || Math.random() > dt * 9) return; const t = AC.currentTime + Math.random() * 0.05;
+    noise(t, 0.02 + Math.random() * 0.05, 'highpass', 1500 + Math.random() * 3000, 800, 1, 0.05 + Math.random() * 0.1, Math.random() - 0.5);
+    if (Math.random() < 0.15) noise(t, 0.4, 'lowpass', 400, 120, 1, 0.08, 0);
+  },
   init() {
     const s = { t: 0, done: false, beats: [], k: {} };
     for (let i = 0; i < this.NB; i++) s.beats.push(1.6 + i * this.BEAT);
@@ -5095,6 +5122,8 @@ MINIJOCS.tio = {
   update(s, dt) {
     const prev = s.t; s.t += dt;
     s.beats.forEach((b, i) => { if (prev < b && s.t >= b) this.beatSound(i); });
+    for (let k = 1; k <= 2; k++) { const b = s.beats[0] - k * this.BEAT; if (b > 0 && prev < b && s.t >= b) this.beatSound(-k); }
+    this.crackle(dt);
     JUG.forEach(k => {
       const q = s.k[k]; q.lock = Math.max(0, q.lock - dt); q.anim = Math.max(0, q.anim - dt * 5); q.ok = Math.max(0, q.ok - dt);
       q.pops.forEach(p => p.t += dt); q.pops = q.pops.filter(p => p.t < 0.6);
@@ -5143,10 +5172,13 @@ MINIJOCS.tio = {
       if (q.ok > 0) txt('Caga tió!', cx, 112, { al: 'c', c: '#ffd84a', sh: '#000' });
       nameTag(k, cx, 166);
     });
-    // the verse, syllable by syllable on the beat (karaoke)
-    const cur = s.beats.findIndex(b => s.t < b + this.BEAT / 2);
-    const line = cur < 11 ? [0, 11] : [11, 16]; let x = 160 - (line[1] - line[0]) * (line[0] ? 13 : 9.5);
-    for (let j = line[0]; j < line[1]; j++) { const sy = this.VERS[j], now = j === cur; const w = txt(sy, x, 26 - (now ? 3 : 0), { f: 'J', sz: 20, c: j < cur ? '#ffd84a' : now ? '#ffffff' : '#8a6a5a', o: '#1a0a0a', deep: now ? '#c8342c' : null }); x += w + (/[,!ó]$/.test(sy) ? 8 : 3); }
+    // the song, syllable by syllable (karaoke): the line being sung, the sung part in gold
+    const ns = this.canco(), qn = (s.t - s.beats[0]) / this.BEAT;
+    let cur = -1; ns.forEach((n, j) => { if (qn >= n.q - 0.05) cur = j; });
+    const ln = cur < 0 ? 0 : ns[cur].line, row = ns.filter(n => n.line === ln);
+    const ws = row.map(n => textCanvas(n.syl, 'J', 20, '#ffffff').lw); const tot = ws.reduce((a, w, j) => a + w + (row[j].join ? 1 : 6), 0) - 6;
+    let x = 160 - tot / 2;
+    row.forEach((n, j) => { const idx = ns.indexOf(n), now = idx === cur; txt(n.syl, x, 26 - (now ? 3 : 0), { f: 'J', sz: 20, c: idx < cur ? '#ffd84a' : now ? '#ffffff' : '#8a6a5a', o: '#1a0a0a', deep: now ? '#c8342c' : null }); x += ws[j] + (n.join ? 1 : 6); });
     chips(k => s.k[k].regals);
   },
 };
