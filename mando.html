@@ -44,7 +44,7 @@ button { font-family: inherit; border: 0; color: #fff; cursor: pointer; }
 .nivell { display: flex; gap: 3vw; } .nivell .petit { font-size: 6vw; opacity: .7; } .nivell .sel { opacity: 1; background: #fff; color: #222; text-shadow: none; box-shadow: 0 1vw 0 rgba(0,0,0,.35); }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4vw; width: min(92vw, 70svh); }
 .card .spr { max-width: 100%; height: min(26svh, 34vw); width: auto; }
-.card { border-radius: 5vw; padding: 3vw; display: flex; flex-direction: column; align-items: center; box-shadow: 0 1.6vw 0 rgba(0,0,0,.35); }
+.card { cursor: pointer; border-radius: 5vw; padding: 3vw; display: flex; flex-direction: column; align-items: center; box-shadow: 0 1.6vw 0 rgba(0,0,0,.35); }
 .card .nom { font-size: min(9vw, 5svh); }
 .card.off { filter: grayscale(.8) brightness(.6); }
 .ocupat { font-size: 5vw; }
@@ -228,10 +228,16 @@ function press(btn, fn) {
   btn.addEventListener('touchend', up); btn.addEventListener('mouseup', up); btn.addEventListener('mouseleave', up);
 }
 // for buttons in lists that may scroll: a plain tap (a press would block the scrolling)
-function tap(btn, fn) {
-  btn.addEventListener('click', e => { e.preventDefault(); fn(e); });
-  btn.addEventListener('touchstart', () => btn.classList.add('down'), { passive: true });
-  ['touchend', 'touchcancel', 'touchmove'].forEach(ev => btn.addEventListener(ev, () => btn.classList.remove('down'), { passive: true }));
+function toca(btn, fn) {
+  // a tap = the finger goes down and comes up without moving much (so lists can still scroll).
+  // Done with touch events, because iPhone Safari doesn't always send "click" for things that aren't buttons.
+  let sx = 0, sy = 0, ok = false, lastTouch = 0;
+  btn.style.cursor = 'pointer';
+  btn.addEventListener('touchstart', e => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; ok = true; btn.classList.add('down'); }, { passive: true });
+  btn.addEventListener('touchmove', e => { const t = e.touches[0]; if (Math.abs(t.clientX - sx) > 12 || Math.abs(t.clientY - sy) > 12) { ok = false; btn.classList.remove('down'); } }, { passive: true });
+  btn.addEventListener('touchcancel', () => { ok = false; btn.classList.remove('down'); }, { passive: true });
+  btn.addEventListener('touchend', e => { btn.classList.remove('down'); if (ok) { ok = false; lastTouch = Date.now(); e.preventDefault(); fn(e); } }, { passive: false });
+  btn.addEventListener('click', e => { if (Date.now() - lastTouch < 800) return; e.preventDefault(); fn(e); });   // mouse (the test on the computer)
 }
 function setTheme() {
   const c = who ? CHARS[who] : { col: '#2a3a6a', fosc: '#101830' };
@@ -337,7 +343,7 @@ function render(m, s) {
       const card = el('div', 'card' + (lliure ? '' : ' off')); card.style.background = CHARS[k].col;
       card.appendChild(spriteImg(k + '_stand', 4)); card.appendChild(el('div', 'nom', CHARS[k].nom));
       if (!lliure) card.appendChild(el('div', 'ocupat', 'ja hi juga'));
-      else tap(card, () => send({ t: 'tria', who: k }));
+      else toca(card, () => send({ t: 'tria', who: k }));
       grid.appendChild(card);
     });
     app.appendChild(grid); return;
@@ -346,14 +352,14 @@ function render(m, s) {
   if (m === 'lobby') {
     app.appendChild(el('div', 'msg', s.text || 'Esperant els cosins...'));
     const nv = el('div', 'nivell');
-    [['nen', '🧒 Nen/a'], ['adult', '🧑 Adult']].forEach(([v, lab]) => { const e = el('button', 'petit' + (s.nivell === v ? ' sel' : ''), lab); tap(e, () => send({ t: 'nivell', v })); nv.appendChild(e); });
+    [['nen', '🧒 Nen/a'], ['adult', '🧑 Adult']].forEach(([v, lab]) => { const e = el('button', 'petit' + (s.nivell === v ? ' sel' : ''), lab); toca(e, () => send({ t: 'nivell', v })); nv.appendChild(e); });
     app.appendChild(nv);
     const b = el('button', 'gran verd mig', 'COMENÇAR'); press(b, () => send({ t: 'comenca' })); app.appendChild(b);
-    const c = el('button', 'petit', 'Canviar de cosí'); tap(c, () => send({ t: 'canvi' })); app.appendChild(c);
+    const c = el('button', 'petit', 'Canviar de cosí'); toca(c, () => send({ t: 'canvi' })); app.appendChild(c);
     app.appendChild(el('div', 'sub', 'Practicar un joc:'));
     const row = el('div', 'practica');
     (s.jocs || []).forEach(([id, ic, nom]) => {
-      const b = el('button', 'petit', ic + '<br>' + nom); tap(b, () => send({ t: 'practica', joc: id })); row.appendChild(b);
+      const b = el('button', 'petit', ic + '<br>' + nom); toca(b, () => send({ t: 'practica', joc: id })); row.appendChild(b);
     });
     app.appendChild(row);
     return;
