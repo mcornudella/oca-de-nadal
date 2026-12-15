@@ -9,40 +9,46 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 html, body { margin: 0; height: 100%; overflow: hidden; touch-action: manipulation; overscroll-behavior: none; }
 body { font-family: 'J', system-ui, sans-serif; color: #fff; background: #1a2340; text-shadow: 0 3px 0 rgba(0,0,0,.35); }
-#app { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vh; padding: env(safe-area-inset-top) 4vw env(safe-area-inset-bottom); text-align: center; }
-.titol { font-size: 14vw; line-height: .9; color: #ffd84a; }
+#app { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3svh; padding: max(2vw, env(safe-area-inset-top)) 4vw max(3vw, env(safe-area-inset-bottom)); text-align: center; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+#app > :first-child { margin-top: auto; } #app > :last-child { margin-bottom: auto; } #app > * { flex-shrink: 0; max-width: 100%; }
+.titol { font-size: min(14vw, 9svh); line-height: .9; color: #ffd84a; }
 .sub { font-size: 6vw; opacity: .9; }
 .msg { font-size: 11vw; line-height: 1; }
 .tele { font-size: 30vw; }
-.medalla { font-size: 40vw; line-height: 1; }
+.medalla { font-size: min(40vw, 20svh); line-height: 1; }
+#app.final .gran { width: min(60vw, 30svh); height: min(60vw, 30svh); font-size: min(11vw, 5svh); }
+#app.lobby { gap: 1.6svh; } #app.lobby .head .spr { height: 9svh; } #app.lobby .head .nom { font-size: min(10vw, 6svh); } #app.lobby .practica .petit { padding: 1vw; } #app.lobby .msg { font-size: min(11vw, 6svh); }
 .head { display: flex; align-items: center; gap: 3vw; }
+.head .spr { height: min(13svh, 24vw); width: auto; }
 .head .nom { font-size: 10vw; }
 .spr { image-rendering: pixelated; }
 button { font-family: inherit; border: 0; color: #fff; cursor: pointer; }
-.gran { width: 72vw; height: 72vw; max-height: 46vh; max-width: 46vh; border-radius: 50%; font-size: 13vw; background: radial-gradient(circle at 35% 30%, #ff7a5a, #d02a1a 60%, #7a1008); box-shadow: 0 2.4vw 0 #4a0804, 0 4vw 6vw rgba(0,0,0,.4); text-shadow: 0 4px 0 rgba(0,0,0,.4); transition: transform .05s; }
+.gran { width: min(72vw, 46svh); height: min(72vw, 46svh); border-radius: 50%; font-size: 13vw; background: radial-gradient(circle at 35% 30%, #ff7a5a, #d02a1a 60%, #7a1008); box-shadow: 0 2.4vw 0 #4a0804, 0 4vw 6vw rgba(0,0,0,.4); text-shadow: 0 4px 0 rgba(0,0,0,.4); transition: transform .05s; }
 .gran.verd { background: radial-gradient(circle at 35% 30%, #8af07a, #2aa83a 60%, #0e5a18); box-shadow: 0 2.4vw 0 #083a10, 0 4vw 6vw rgba(0,0,0,.4); font-size: 11vw; }
 .gran.blau { background: radial-gradient(circle at 35% 30%, #7ac8ff, #2a6ad0 60%, #0e2a7a); box-shadow: 0 2.4vw 0 #08184a, 0 4vw 6vw rgba(0,0,0,.4); }
 .gran.down { transform: translateY(2vw) scale(.96); box-shadow: 0 .4vw 0 #4a0804; }
 .gran.dau { border-radius: 14%; background: #fbf6ea; color: #222; box-shadow: 0 2.4vw 0 #b8ab90, 0 4vw 6vw rgba(0,0,0,.4); text-shadow: none; }
 .cara { font-size: 50vw; line-height: 1; margin-top: -4vw; }
 .petit { font-size: 6vw; background: rgba(0,0,0,.25); padding: 2vw 5vw; border-radius: 4vw; }
-.practica { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.6vw; width: 94vw; max-height: 34vh; overflow-y: auto; touch-action: pan-y; }
+.gran.mig { width: min(48vw, 24svh); height: min(48vw, 24svh); font-size: min(9vw, 4.6svh); }
+.practica { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.6vw; width: 94vw; }
 .practica .petit { font-size: 3.6vw; padding: 1.6vw 1vw; line-height: 1.1; }
-#app.pad { gap: 2vh; }
-.tiltbox { position: relative; width: 60vw; height: 60vw; max-width: 34vh; max-height: 34vh; border-radius: 8vw; background: rgba(0,0,0,.22); border: .8vw solid rgba(255,255,255,.55); touch-action: none; }
+#app.pad { gap: 2svh; }
+.tiltbox { position: relative; width: min(60vw, 34svh); height: min(60vw, 34svh); border-radius: 8vw; background: rgba(0,0,0,.22); border: .8vw solid rgba(255,255,255,.55); touch-action: none; }
 .tiltbox .cross { position: absolute; left: 50%; top: 50%; width: 10%; height: 10%; transform: translate(-50%,-50%); border-radius: 50%; border: .5vw dashed rgba(255,255,255,.6); }
 .tiltbox .dot { position: absolute; left: 50%; top: 50%; width: 20%; height: 20%; transform: translate(-50%,-50%); border-radius: 50%; border: 1.2vw solid #fff; box-shadow: 0 1vw 0 rgba(0,0,0,.3); }
 .botons { display: flex; gap: 4vw; justify-content: center; }
-.botons.n2 .gran { width: 40vw; height: 40vw; font-size: 9vw; }
-.botons.n3 .gran { width: 27vw; height: 27vw; font-size: 7vw; }
-#app.pad .botons.n1 .gran { width: 50vw; height: 50vw; max-width: 30vh; max-height: 30vh; font-size: 10vw; }
+.botons.n2 .gran { width: min(40vw, 26svh); height: min(40vw, 26svh); font-size: 9vw; }
+.botons.n3 .gran { width: min(27vw, 20svh); height: min(27vw, 20svh); font-size: 7vw; }
+#app.pad .botons.n1 .gran { width: min(50vw, 30svh); height: min(50vw, 30svh); font-size: 10vw; }
 .nivell { display: flex; gap: 3vw; } .nivell .petit { font-size: 6vw; opacity: .7; } .nivell .sel { opacity: 1; background: #fff; color: #222; text-shadow: none; box-shadow: 0 1vw 0 rgba(0,0,0,.35); }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4vw; width: 92vw; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4vw; width: min(92vw, 70svh); }
+.card .spr { max-width: 100%; height: min(26svh, 34vw); width: auto; }
 .card { border-radius: 5vw; padding: 3vw; display: flex; flex-direction: column; align-items: center; box-shadow: 0 1.6vw 0 rgba(0,0,0,.35); }
-.card .nom { font-size: 9vw; }
+.card .nom { font-size: min(9vw, 5svh); }
 .card.off { filter: grayscale(.8) brightness(.6); }
 .ocupat { font-size: 5vw; }
-.area { position: relative; width: 94vw; height: 40vh; border-radius: 6vw; background: rgba(255,255,255,.18); border: .8vw dashed rgba(255,255,255,.6); touch-action: none; }
+.area { position: relative; width: 94vw; height: 40svh; border-radius: 6vw; background: rgba(255,255,255,.18); border: .8vw dashed rgba(255,255,255,.6); touch-action: none; }
 .cist { position: absolute; top: 50%; transform: translate(-50%, -50%); font-size: 24vw; pointer-events: none; }
 #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; }
 #flash.on { opacity: .55; transition: none; } #flash.off { opacity: 0; transition: opacity .45s; }
@@ -221,6 +227,12 @@ function press(btn, fn) {
   const up = () => btn.classList.remove('down');
   btn.addEventListener('touchend', up); btn.addEventListener('mouseup', up); btn.addEventListener('mouseleave', up);
 }
+// for buttons in lists that may scroll: a plain tap (a press would block the scrolling)
+function tap(btn, fn) {
+  btn.addEventListener('click', e => { e.preventDefault(); fn(e); });
+  btn.addEventListener('touchstart', () => btn.classList.add('down'), { passive: true });
+  ['touchend', 'touchcancel', 'touchmove'].forEach(ev => btn.addEventListener(ev, () => btn.classList.remove('down'), { passive: true }));
+}
 function setTheme() {
   const c = who ? CHARS[who] : { col: '#2a3a6a', fosc: '#101830' };
   document.body.style.background = `linear-gradient(180deg, ${c.col} 0%, ${c.fosc} 100%)`;
@@ -306,7 +318,7 @@ function tirarDau() { if (mode !== 'dau') return; send({ t: 'dau' }); render('es
 
 /* ---------- screens ---------- */
 function render(m, s) {
-  s = s || {}; mode = m; scr = s; setTheme(); app.innerHTML = ''; app.classList.remove('pad');
+  s = s || {}; mode = m; scr = s; setTheme(); app.innerHTML = ''; app.className = ''; app.classList.add(m);
   if (m === 'inici') {
     app.appendChild(el('div', 'titol', "L'Oca de Nadal"));
     app.appendChild(el('div', 'sub', SALA ? 'Sala ' + SALA : 'Escaneja el codi de la tele'));
@@ -325,7 +337,7 @@ function render(m, s) {
       const card = el('div', 'card' + (lliure ? '' : ' off')); card.style.background = CHARS[k].col;
       card.appendChild(spriteImg(k + '_stand', 4)); card.appendChild(el('div', 'nom', CHARS[k].nom));
       if (!lliure) card.appendChild(el('div', 'ocupat', 'ja hi juga'));
-      else press(card, () => send({ t: 'tria', who: k }));
+      else tap(card, () => send({ t: 'tria', who: k }));
       grid.appendChild(card);
     });
     app.appendChild(grid); return;
@@ -334,14 +346,14 @@ function render(m, s) {
   if (m === 'lobby') {
     app.appendChild(el('div', 'msg', s.text || 'Esperant els cosins...'));
     const nv = el('div', 'nivell');
-    [['nen', '🧒 Nen/a'], ['adult', '🧑 Adult']].forEach(([v, lab]) => { const e = el('button', 'petit' + (s.nivell === v ? ' sel' : ''), lab); press(e, () => send({ t: 'nivell', v })); nv.appendChild(e); });
+    [['nen', '🧒 Nen/a'], ['adult', '🧑 Adult']].forEach(([v, lab]) => { const e = el('button', 'petit' + (s.nivell === v ? ' sel' : ''), lab); tap(e, () => send({ t: 'nivell', v })); nv.appendChild(e); });
     app.appendChild(nv);
-    const b = el('button', 'gran verd', 'COMENÇAR'); press(b, () => send({ t: 'comenca' })); app.appendChild(b);
-    const c = el('button', 'petit', 'Canviar de cosí'); press(c, () => send({ t: 'canvi' })); app.appendChild(c);
+    const b = el('button', 'gran verd mig', 'COMENÇAR'); press(b, () => send({ t: 'comenca' })); app.appendChild(b);
+    const c = el('button', 'petit', 'Canviar de cosí'); tap(c, () => send({ t: 'canvi' })); app.appendChild(c);
     app.appendChild(el('div', 'sub', 'Practicar un joc:'));
     const row = el('div', 'practica');
     (s.jocs || []).forEach(([id, ic, nom]) => {
-      const b = el('button', 'petit', ic + '<br>' + nom); press(b, () => send({ t: 'practica', joc: id })); row.appendChild(b);
+      const b = el('button', 'petit', ic + '<br>' + nom); tap(b, () => send({ t: 'practica', joc: id })); row.appendChild(b);
     });
     app.appendChild(row);
     return;
