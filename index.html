@@ -2453,12 +2453,425 @@ function netClient(code, local, pid, h) {
   return { send, reconnect: connect };
 }
 </script>
-<script>/* ===== L'OCA DE NADAL: THE TV ===== */
+<script>/* ---------- sound: a little "SNES" sound chip in WebAudio ----------
+   Like the Super Nintendo: short sampled instruments (made here in code at 32 kHz and pitched by
+   playback rate), a few synth voices, and the famous echo (a feedback delay with a dull filter).
+   Then a tiny sequencer plays original tunes (one per kind of scene) and the sound effects
+   use the same instruments, so everything sounds like one game. All the music is original. */
+let AC = null, mute = false, musicOn = true;
+let BUS = null;            // { master, music, sfx, echoIn }
+const SR = 32000;          // the SNES sample rate: a little warmth for free
+const N = n => 440 * Math.pow(2, (n - 69) / 12);
+
+function audioOn() {
+  try {
+    if (!AC) { AC = new (window.AudioContext || window.webkitAudioContext)(); buildBus(); buildSamples(); }
+    if (AC.state === 'suspended') AC.resume();
+  } catch (e) {}
+}
+function buildBus() {
+  const master = AC.createGain(); master.gain.value = 0.9;
+  const warm = AC.createBiquadFilter(); warm.type = 'lowpass'; warm.frequency.value = 11000; warm.Q.value = 0.5;
+  const comp = AC.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.2;
+  const lim = AC.createDynamicsCompressor(); lim.threshold.value = -2; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.1;
+  master.connect(warm); warm.connect(comp); comp.connect(lim); lim.connect(AC.destination);
+  const music = AC.createGain(); music.gain.value = 0.42; music.connect(master);
+  const sfxG = AC.createGain(); sfxG.gain.value = 1.0; sfxG.connect(master);
+  // the echo: delay -> dull filter -> feedback, out in a little stereo spread
+  const echoIn = AC.createGain(); echoIn.gain.value = 1;
+  const dl = AC.createDelay(1); dl.delayTime.value = 0.21;
+  const dr = AC.createDelay(1); dr.delayTime.value = 0.28;
+  const fb = AC.createGain(); fb.gain.value = 0.34;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2400;
+  const wet = AC.createGain(); wet.gain.value = 0.32;
+  echoIn.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dr); dr.connect(dl);
+  const ml = AC.createStereoPanner ? AC.createStereoPanner() : AC.createGain(); if (ml.pan) ml.pan.value = -0.5;
+  const mr = AC.createStereoPanner ? AC.createStereoPanner() : AC.createGain(); if (mr.pan) mr.pan.value = 0.5;
+  lp.connect(ml); dr.connect(mr); ml.connect(wet); mr.connect(wet); wet.connect(master);
+  BUS = { master, music, sfx: sfxG, echoIn };
+}
+function setMute(m) { mute = m; if (BUS) BUS.master.gain.setTargetAtTime(m ? 0 : 0.9, AC.currentTime, 0.05); }
+
+/* --- the samples (made once) --- */
+const SMP = {};
+function mkBuf(sec, fn) {
+  const n = Math.floor(sec * SR), b = AC.createBuffer(1, n, SR), d = b.getChannelData(0);
+  let st = {}; for (let i = 0; i < n; i++) d[i] = fn(i / SR, i, st);
+  let m = 0; for (let i = 0; i < n; i++) m = Math.max(m, Math.abs(d[i])); if (m > 0) for (let i = 0; i < n; i++) d[i] /= m;
+  return b;
+}
+function ks(f, sec, bright, decay) {   // Karplus-Strong plucked string
+  const p = Math.round(SR / f), line = new Float32Array(p); for (let i = 0; i < p; i++) line[i] = Math.random() * 2 - 1;
+  let idx = 0, last = 0;
+  return mkBuf(sec, () => { const v = line[idx]; const nx = line[(idx + 1) % p]; const o = (v * bright + nx * (1 - bright)) * decay; line[idx] = o; idx = (idx + 1) % p; last = v; return v; });
+}
+function buildSamples() {
+  const TAU = Math.PI * 2;
+  // glockenspiel / bells: a bright metal bar (base C6)
+  SMP.bell = { b: mkBuf(1.6, t => { const f = N(84); return Math.sin(TAU * f * t) * Math.exp(-t * 3) + 0.35 * Math.sin(TAU * f * 2.76 * t) * Math.exp(-t * 9) + 0.18 * Math.sin(TAU * f * 5.4 * t) * Math.exp(-t * 16) + (t < 0.004 ? (Math.random() - 0.5) * 0.4 : 0); }), base: 84 };
+  // music box / celesta: softer, rounder (base C6)
+  SMP.mbox = { b: mkBuf(1.4, t => { const f = N(84); return Math.sin(TAU * f * t) * Math.exp(-t * 4) + 0.2 * Math.sin(TAU * f * 4 * t) * Math.exp(-t * 12) + 0.08 * Math.sin(TAU * f * 6.3 * t) * Math.exp(-t * 20); }), base: 84 };
+  // tubular bells for the twelve strokes (base C4): rich, inharmonic, long
+  SMP.tubular = { b: mkBuf(3.5, t => { const f = N(60); let v = 0; [[1, 1, 0.6], [2.0, 0.6, 0.9], [3.0, 0.45, 1.3], [4.2, 0.3, 2], [5.4, 0.2, 3], [6.8, 0.12, 4]].forEach(([r, a, d]) => v += a * Math.sin(TAU * f * r * t) * Math.exp(-t * d)); return v * (1 - Math.exp(-t * 400)); }), base: 60 };
+  // pizzicato strings and a harp: plucked (base C4 / C5)
+  SMP.pizz = { b: ks(N(60), 0.7, 0.5, 0.993), base: 60 };
+  SMP.harp = { b: ks(N(72), 1.4, 0.7, 0.998), base: 72 };
+  // a slap-ish bass: plucked, then low-passed by the KS itself (base C2)
+  SMP.bassp = { b: ks(N(36), 1.0, 0.45, 0.998), base: 36 };
+  // timpani (base G2)
+  SMP.timp = { b: mkBuf(1.8, t => { const f = N(43) * (1 + 0.04 * Math.exp(-t * 20)); return (Math.sin(TAU * f * t) + 0.5 * Math.sin(TAU * f * 1.5 * t) * Math.exp(-t * 4) + 0.3 * Math.sin(TAU * f * 1.98 * t)) * Math.exp(-t * 2.2) + (t < 0.02 ? (Math.random() - 0.5) * (1 - t / 0.02) * 1.2 : 0); }), base: 43 };
+  // drums
+  SMP.kick = { b: mkBuf(0.35, t => Math.sin(TAU * (50 * t + 90 * (1 - Math.exp(-t * 28)) / 28)) * Math.exp(-t * 9) + (t < 0.003 ? 0.6 : 0)), base: 60 };
+  SMP.snare = { b: mkBuf(0.3, (t, i, s) => { s.n = (s.n || 0) * 0.3 + (Math.random() * 2 - 1) * 0.7; return s.n * Math.exp(-t * 18) * 0.9 + Math.sin(TAU * 190 * t) * Math.exp(-t * 25) * 0.6; }), base: 60 };
+  SMP.hat = { b: mkBuf(0.06, (t, i, s) => { const w = Math.random() * 2 - 1; const o = w - (s.p || 0); s.p = w; return o * Math.exp(-t * 70); }), base: 60 };
+  SMP.ohat = { b: mkBuf(0.35, (t, i, s) => { const w = Math.random() * 2 - 1; const o = w - (s.p || 0); s.p = w; return o * Math.exp(-t * 9); }), base: 60 };
+  SMP.crash = { b: mkBuf(1.6, (t, i, s) => { const w = Math.random() * 2 - 1; const o = w - (s.p || 0) * 0.6; s.p = w; return o * Math.exp(-t * 2.2) * (0.6 + 0.4 * Math.sin(TAU * 3200 * t)); }), base: 60 };
+  SMP.tom = { b: mkBuf(0.45, t => Math.sin(TAU * (120 * t + 60 * (1 - Math.exp(-t * 12)) / 12)) * Math.exp(-t * 7) + (t < 0.01 ? (Math.random() - 0.5) * 0.5 : 0)), base: 60 };
+  SMP.wood = { b: mkBuf(0.12, t => (Math.sin(TAU * 1250 * t) + 0.5 * Math.sin(TAU * 1870 * t)) * Math.exp(-t * 50)), base: 60 };
+  // sleigh bells: little bursts of shimmering metal
+  SMP.jingle = { b: mkBuf(0.35, t => { let v = 0; for (let k = 0; k < 5; k++) { const t0 = k * 0.012; if (t > t0) v += Math.sin(TAU * (5200 + k * 730) * (t - t0)) * Math.exp(-(t - t0) * 22) + Math.sin(TAU * (7400 + k * 410) * (t - t0)) * Math.exp(-(t - t0) * 30) * 0.6; } return v; }), base: 60 };
+  // noise for effects
+  SMP.noise = { b: mkBuf(2, () => Math.random() * 2 - 1), base: 60 };
+  // synth waves (PeriodicWave), like SNES looped single-cycle samples
+  const pw = (h) => { const re = new Float32Array(h.length + 1), im = new Float32Array(h.length + 1); h.forEach((a, i) => im[i + 1] = a); return AC.createPeriodicWave(re, im); };
+  const pulse = d => { const h = []; for (let n = 1; n <= 32; n++) h.push(2 / (n * Math.PI) * Math.sin(n * Math.PI * d)); return pw(h); };
+  WAVES.pulse25 = pulse(0.25); WAVES.pulse12 = pulse(0.125); WAVES.pulse50 = pulse(0.5);
+  WAVES.flute = pw([1, 0.18, 0.06, 0.02]);
+  WAVES.clar = pw([1, 0, 0.45, 0, 0.25, 0, 0.12, 0, 0.06]);
+  WAVES.tuba = pw([1, 0.6, 0.3, 0.12, 0.05]);
+  WAVES.bass = pw([1, 0.45, 0.25, 0.12, 0.06, 0.03]);
+}
+const WAVES = {};
+
+/* --- voices --- */
+// instruments: a sample, or a synth voice with an envelope; vel 0..1, pan -1..1
+const INS = {
+  bell: { ring: true, s: 'bell', v: 0.3, echo: 0.5 }, mbox: { ring: true, s: 'mbox', v: 0.55, echo: 0.5 }, tubular: { ring: true, s: 'tubular', v: 0.8, echo: 0.6 },
+  pizz: { s: 'pizz', v: 0.6, echo: 0.3 }, harp: { ring: true, s: 'harp', v: 0.5, echo: 0.45 }, bassp: { s: 'bassp', v: 0.7, echo: 0.05 },
+  timp: { ring: true, s: 'timp', v: 0.9, echo: 0.2 }, kick: { ring: true, s: 'kick', v: 0.6, echo: 0 }, snare: { s: 'snare', v: 0.55, echo: 0.2 },
+  hat: { s: 'hat', v: 0.22, echo: 0 }, ohat: { s: 'ohat', v: 0.18, echo: 0.1 }, crash: { ring: true, s: 'crash', v: 0.35, echo: 0.2 },
+  tom: { s: 'tom', v: 0.7, echo: 0.2 }, wood: { s: 'wood', v: 0.7, echo: 0.15 }, jingle: { ring: true, s: 'jingle', v: 0.32, echo: 0.25 },
+  lead: { w: 'pulse25', a: 0.01, d: 0.15, su: 0.7, r: 0.08, v: 0.16, vib: 0.012, vd: 0.18, lp: 5200, echo: 0.35 },
+  gralla: { w: 'pulse12', a: 0.015, d: 0.1, su: 0.85, r: 0.05, v: 0.17, vib: 0.018, vd: 0.1, lp: 6000, echo: 0.3 },
+  flute: { w: 'flute', a: 0.04, d: 0.1, su: 0.85, r: 0.12, v: 0.3, vib: 0.01, vd: 0.15, lp: 7000, echo: 0.45, breath: 0.04 },
+  clar: { w: 'clar', a: 0.02, d: 0.1, su: 0.8, r: 0.08, v: 0.24, vib: 0.006, vd: 0.2, lp: 3200, echo: 0.35 },
+  brass: { w: 'sawtooth', a: 0.03, d: 0.2, su: 0.75, r: 0.12, v: 0.26, vib: 0.008, vd: 0.25, lp: 1800, lpEnv: 2600, echo: 0.35 },
+  strings: { w: 'sawtooth', a: 0.12, d: 0.3, su: 0.8, r: 0.35, v: 0.05, det: 9, lp: 2300, echo: 0.5 },
+  choir: { w: 'sawtooth', a: 0.18, d: 0.3, su: 0.85, r: 0.4, v: 0.07, det: 6, formant: [800, 1150, 2900], echo: 0.55 },
+  tuba: { w: 'tuba', a: 0.02, d: 0.15, su: 0.6, r: 0.06, v: 0.2, lp: 900, echo: 0.05 },
+  bass: { w: 'bass', a: 0.005, d: 0.25, su: 0.45, r: 0.06, v: 0.34, lp: 1400, echo: 0.05 },
+  sq: { w: 'square', a: 0.002, d: 0.08, su: 0.5, r: 0.04, v: 0.2, lp: 6000, echo: 0.3 },
+};
+function out(bus, pan, echo) {
+  let node = AC.createGain();
+  let p = node;
+  if (pan && AC.createStereoPanner) { const sp = AC.createStereoPanner(); sp.pan.value = pan; node.connect(sp); p = sp; }
+  p.connect(bus);
+  if (echo) { const e = AC.createGain(); e.gain.value = echo; p.connect(e); e.connect(BUS.echoIn); }
+  return node;
+}
+// play a note: instrument name, midi note, start time (AC), length in seconds, volume 0..1, pan, which bus
+function note(ins, midi, t, dur, vel, pan, bus, bend) {
+  if (!AC || !BUS) return;
+  const I = INS[ins]; if (!I) return; vel = vel == null ? 1 : vel; bus = bus || BUS.music;
+  const o = out(bus, pan || 0, I.echo);
+  if (I.s) {
+    const S = SMP[I.s]; const src = AC.createBufferSource(); src.buffer = S.b;
+    src.playbackRate.setValueAtTime(Math.pow(2, (midi - S.base) / 12), t);
+    if (bend) src.playbackRate.exponentialRampToValueAtTime(Math.pow(2, (midi + bend - S.base) / 12), t + dur);
+    o.gain.setValueAtTime(I.v * vel, t);
+    if (!I.ring && dur < S.b.duration * 0.9) o.gain.setTargetAtTime(0, t + dur, 0.06);
+    src.connect(o); src.start(t); src.stop(t + Math.min(S.b.duration, dur + 0.5) + 0.05);
+    return;
+  }
+  const f = N(midi), end = t + dur, peak = I.v * vel;
+  const g = o.gain; g.setValueAtTime(0.0001, t); g.linearRampToValueAtTime(peak, t + I.a); g.setTargetAtTime(peak * I.su, t + I.a, I.d / 3);
+  g.setValueAtTime(peak * I.su, end); g.setTargetAtTime(0, end, I.r / 3);
+  let last = o;
+  if (I.lp) { const fl = AC.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = I.lp; fl.Q.value = 0.7;
+    if (I.lpEnv) { fl.frequency.setValueAtTime(I.lp * 0.5, t); fl.frequency.linearRampToValueAtTime(I.lp + I.lpEnv, t + I.a + 0.04); fl.frequency.setTargetAtTime(I.lp, t + I.a + 0.04, 0.15); }
+    fl.connect(last); last = fl; }
+  if (I.formant) { const mix = AC.createGain(); mix.gain.value = 1; I.formant.forEach((ff, i) => { const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = ff; bp.Q.value = 6 + i * 2; const gg = AC.createGain(); gg.gain.value = [1.4, 0.9, 0.35][i]; mix.connect(bp); bp.connect(gg); gg.connect(last); }); last = mix; }
+  const oscs = (I.det ? [-I.det, I.det] : [0]).map(dc => {
+    const os = AC.createOscillator(); if (WAVES[I.w]) os.setPeriodicWave(WAVES[I.w]); else os.type = I.w;
+    os.frequency.setValueAtTime(f, t); os.detune.value = dc;
+    if (bend) os.frequency.exponentialRampToValueAtTime(N(midi + bend), end);
+    os.connect(last); os.start(t); os.stop(end + I.r + 0.1); return os;
+  });
+  if (I.vib && dur > 0.25) {   // a delayed vibrato, like a real player
+    const lfo = AC.createOscillator(), lg = AC.createGain(); lfo.frequency.value = 5.5; lg.gain.setValueAtTime(0, t); lg.gain.linearRampToValueAtTime(f * I.vib, t + (I.vd || 0.2) + 0.15);
+    lfo.connect(lg); oscs.forEach(os => lg.connect(os.frequency)); lfo.start(t); lfo.stop(end + I.r + 0.1);
+  }
+  if (I.breath) noise(t, Math.min(0.08, dur), 'bandpass', 2400, 2400, 1, I.breath * vel, pan, bus);
+}
+// a filtered noise burst, with the filter sweeping f0 -> f1 (whooshes, splats, cheers)
+function noise(t, dur, type, f0, f1, q, vol, pan, bus, attack) {
+  if (!AC || !BUS) return;
+  const src = AC.createBufferSource(); src.buffer = SMP.noise.b; src.loop = true;
+  const fl = AC.createBiquadFilter(); fl.type = type; fl.Q.value = q || 1; fl.frequency.setValueAtTime(f0, t); fl.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+  const o = out(bus || BUS.sfx, pan || 0, 0.25);
+  o.gain.setValueAtTime(0.0001, t); o.gain.linearRampToValueAtTime(vol, t + (attack || 0.005)); o.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  src.connect(fl); fl.connect(o); src.start(t, Math.random()); src.stop(t + dur + 0.05);
+}
+// the old simple beep, still handy
+function beep(f, d, type, vol, when, f2) {
+  if (!AC || !BUS) return;
+  const t = AC.currentTime + (when || 0); const o = AC.createOscillator(); const g = out(BUS.sfx, 0, 0.2);
+  o.type = type || 'square'; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
+  g.gain.setValueAtTime(vol || 0.06, t); g.gain.exponentialRampToValueAtTime(0.0008, t + d);
+  o.connect(g); o.start(t); o.stop(t + d + 0.02);
+}
+
+/* --- sound effects --- */
+const sn = (ins, m, w, d, v, pan, bend) => { if (AC && BUS) note(ins, m, AC.currentTime + (w || 0) + 0.005, d || 0.2, v, pan, BUS.sfx, bend); };
+const _last = {};
+function every(k, s) { if (!AC) return false; const t = AC.currentTime; if (_last[k] && t - _last[k] < s) return false; _last[k] = t; return true; }
+const sfx = {
+  join() { sn('bell', 79, 0, .3, .7); sn('bell', 86, .09, .5, .7); sn('harp', 67, 0, .5, .6); },
+  step() { if (!every('step', 0.04)) return; sn('wood', 72 + Math.floor(Math.random() * 3), 0, .1, .8); sn('jingle', 60, 0, .15, .35); },
+  dice() { for (let i = 0; i < 9; i++) { sn('wood', 66 + Math.floor(Math.random() * 12), i * 0.055 + Math.random() * 0.02, .06, 0.35 + Math.random() * 0.3, Math.random() - 0.5); } },
+  land() { sn('kick', 55, 0, .2, .5); sn('bell', 88, .02, .4, .6); sn('bell', 95, .1, .6, .5); },
+  oca() {   // a goose: honk honk!
+    [0, 0.2].forEach((w, i) => { if (!AC) return; const t = AC.currentTime + w;
+      const o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(i ? 370 : 340, t); o.frequency.linearRampToValueAtTime(i ? 300 : 290, t + 0.16);
+      const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 3; const g = out(BUS.sfx, 0, 0.25);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.02); g.gain.setTargetAtTime(0, t + 0.13, 0.03);
+      o.connect(bp); bp.connect(g); o.start(t); o.stop(t + 0.3); });
+    sn('harp', 79, .42, .3, .5); sn('harp', 84, .5, .5, .5);
+  },
+  tap() { if (every('tap', 0.03)) sn('wood', 79, 0, .05, .5); },
+  pop() { if (!every('pop', 0.05)) return; sn('bell', 83, 0, .12, .55); sn('bell', 88, .06, .4, .55); },   // a coin
+  bad() { if (!every('bad', 0.1)) return; sn('sq', 64, 0, .12, .8, 0, -3); sn('sq', 60, .12, .25, .8, 0, -4); },
+  win() { [72, 76, 79, 84].forEach((m, i) => { sn('bell', m + 12, i * .08, .5, .5); sn('brass', m, i * .08, .14, .7); }); sn('brass', 84, .32, .5, .8); sn('brass', 79, .32, .5, .6); sn('crash', 60, .32, 1, .5); },
+  go() { sn('brass', 72, 0, .35, .9); sn('brass', 79, 0, .35, .8); sn('brass', 84, 0, .45, .9); sn('crash', 60, 0, 1, .6); sn('kick', 60, 0, .3, .9); },
+  tick() { sn('wood', 84, 0, .1, .9); sn('bell', 84, 0, .3, .35); },
+  slide() { noise(AC ? AC.currentTime : 0, .8, 'bandpass', 3000, 400, 2, .35); for (let i = 0; i < 6; i++) sn('jingle', 60, i * .1, .2, .7 - i * .08); },
+  ploof() { if (!every('ploof', 0.08) || !AC) return; noise(AC.currentTime, .35, 'lowpass', 3000, 200, 1, .45); sn('kick', 48, 0, .2, .5); },
+  boing() { sn('sq', 60, 0, .25, .7, 0, 12); },
+  whoosh() { if (AC) noise(AC.currentTime, .4, 'bandpass', 500, 3500, 1.5, .3, 0, null, .15); },
+  star() { [84, 88, 91, 96].forEach((m, i) => sn('bell', m, i * .05, .35, .45, (i - 1.5) * .3)); },
+  cheer() {   // a little crowd: shaped noise + jingles
+    if (!AC) return; const t = AC.currentTime; for (let i = 0; i < 5; i++) noise(t + i * 0.05, 1.4, 'bandpass', 900 + i * 300, 1500 + i * 200, 2, .22, (i - 2) * .3, null, .2);
+    for (let i = 0; i < 8; i++) sn('jingle', 60, i * .12, .2, .4);
+  },
+  roll(sec) {   // a snare drumroll that swells, then a crash
+    if (!AC) return; const t = AC.currentTime; const n = Math.floor(sec / 0.05);
+    for (let i = 0; i < n; i++) note('snare', 60, t + i * 0.05, .05, 0.15 + 0.85 * (i / n), (i % 2 ? .1 : -.1), BUS.sfx);
+    for (let i = 0; i < 4; i++) note('timp', 43, t + i * sec / 4, .8, 0.3 + i * .2, 0, BUS.sfx);
+  },
+  crash() { sn('crash', 60, 0, 1.6, 1); sn('timp', 43, 0, 1.2, 1); sn('kick', 60, 0, .3, 1); },
+  wheel() { if (every('wheel', 0.04)) sn('wood', 88, 0, .04, .5); },
+  bellStroke(n) { sn('tubular', 50, 0, 3.5, .9); sn('tubular', 62, 0.01, 3, .35); },   // the clock tower (n: stroke number)
+};
+
+/* --- the sequencer --- */
+// a song: { bpm, bar (steps per bar, 16 = 4/4, 12 = 3/4), loop, next, chords: 'G C D G', tracks: [...] }
+// track: { ins, n: 'notes' | gen: 'bass'|'oompah'|'waltz'|'pad'|'arp'|'drum', v (volume), pan, oct, d (default length) }
+// notes: 'e5:2 g5 r:4 c4+e4+g4:8', a length is in 16th steps; 'r' is a rest; bar lines | are ignored
+const NOTE = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+function pnote(s) { const m = /^([a-g])(s?)(-?\d)$/.exec(s); return m ? 12 * (+m[3] + 1) + NOTE[m[1]] + (m[2] ? 1 : 0) : null; }
+function chordNotes(c) {   // 'G', 'Em', 'D7', 'As' (A sharp = B flat), 'Fsm'
+  const m = /^([A-G])(s?)(m?)(7?)$/.exec(c); const r = NOTE[m[1].toLowerCase()] + (m[2] ? 1 : 0);
+  const n = [r, r + (m[3] ? 3 : 4), r + 7]; if (m[4]) n.push(r + 10); return n;
+}
+function compile(song) {
+  const ch = (song.chords || '').split(/\s+/).filter(Boolean); const bar = song.bar || 16;
+  const tracks = song.tracks.map(tr => {
+    const ev = []; let len = 0;
+    if (tr.n) {
+      let pos = 0; tr.n.replace(/\|/g, ' ').split(/\s+/).filter(Boolean).forEach(tok => {
+        const [nm, l] = tok.split(':'); const L = l ? +l : (tr.d || 2);
+        if (nm !== 'r') nm.split('+').forEach(x => { const m = tr.drum ? +x : pnote(x); if (m != null) ev.push({ p: pos, m, l: L }); });
+        pos += L;
+      });
+      len = pos;
+    } else if (tr.gen === 'drum') {   // pattern lines: one char per step; k s h o c j w t
+      const map = { k: 'kick', s: 'snare', h: 'hat', o: 'ohat', c: 'crash', j: 'jingle', w: 'wood', t: 'tom', T: 'timp' };
+      tr.p.forEach(line => { line = line.replace(/ /g, ''); for (let i = 0; i < line.length; i++) if (map[line[i]]) ev.push({ p: i, m: 60, l: 1, ins: map[line[i]] }); len = Math.max(len, line.length); });
+    } else {
+      ch.forEach((c, b) => {
+        const nn = chordNotes(c), o = 12 * ((tr.oct || 3) + 1), at = b * bar, r = nn[0] + o;
+        if (tr.gen === 'bass') for (let i = 0; i < bar; i += 4) ev.push({ p: at + i, m: (i / 4) % 2 ? r + 7 : r, l: 3 });
+        if (tr.gen === 'bass8') for (let i = 0; i < bar; i += 2) ev.push({ p: at + i, m: [r, r + 12, r + 7, r + 12][(i / 2) % 4], l: 2 });
+        if (tr.gen === 'oompah') for (let i = 0; i < bar; i += 4) { if ((i / 4) % 2 === 0) ev.push({ p: at + i, m: (i / 8) % 2 ? r + 7 - 12 : r, l: 2 }); else nn.slice(0, 3).forEach(x => ev.push({ p: at + i, m: x + o + 12, l: 2, alt: true })); }
+        if (tr.gen === 'waltz') { ev.push({ p: at, m: r, l: 4 }); [4, 8].forEach(i => nn.slice(0, 3).forEach(x => ev.push({ p: at + i, m: x + o + 12, l: 3, alt: true }))); }
+        if (tr.gen === 'pad') nn.slice(0, 3).forEach(x => ev.push({ p: at, m: x + o, l: bar }));
+        if (tr.gen === 'arp') { const seq = [0, 1, 2, 1, 0, 1, 2, 3].map(i => i === 3 ? nn[0] + 12 : nn[i]); for (let i = 0; i < bar; i += (tr.step || 2)) ev.push({ p: at + i, m: seq[(i / (tr.step || 2)) % 8] + o, l: tr.step || 2 }); }
+      });
+      len = ch.length * bar;
+    }
+    return { tr, ev, len: tr.len || len };
+  });
+  const total = Math.max(...tracks.map(t => t.len));
+  return { song, tracks, total };
+}
+const SONGS = {};
+let CUR = null;   // { name, c (compiled), t0, step, next scheduled step }
+function playSong(name) {
+  if (CUR && CUR.name === name) return;
+  CUR = null; if (!name || !SONGS[name] || !AC) return;
+  if (!SONGS[name]._c) SONGS[name]._c = compile(SONGS[name]);
+  CUR = { name, c: SONGS[name]._c, t: AC.currentTime + 0.06, step: 0 };
+}
+function stopSong() { CUR = null; }
+function tickSong() {
+  if (!AC || !CUR || mute) { if (CUR && AC) CUR.t = Math.max(CUR.t, AC.currentTime); return; }
+  const c = CUR.c, sp = 60 / c.song.bpm / 4;
+  if (CUR.t < AC.currentTime - 0.3) CUR.t = AC.currentTime;   // the tab was asleep: don't catch up
+  while (CUR && CUR.t < AC.currentTime + 0.15) {
+    const st = CUR.step;
+    if (st >= c.total && !c.song.loop) { const nx = c.song.next; CUR = null; if (nx) { playSong(nx); } return; }
+    c.tracks.forEach(T => {
+      const p = st % T.len;
+      if (!c.song.loop && st >= T.len) return;
+      T.ev.forEach(e => {
+        if (e.p !== p) return;
+        const tr = T.tr; const ins = e.ins || (e.alt && tr.alt) || tr.ins;
+        const swing = c.song.swing && p % 4 === 2 ? sp * 2 * c.song.swing : 0;
+        note(ins, e.m + 12 * (tr.tr || 0), CUR.t + swing, e.l * sp * (tr.legato || 0.92), tr.v == null ? 1 : tr.v, tr.pan || 0, BUS.music);
+      });
+    });
+    CUR.step++; CUR.t += sp;
+  }
+}
+setInterval(tickSong, 25);
+
+/* --- the tunes (all original) --- */
+const MEL_TITOL = 'd5 g5 g5 a5 g5 fs5 e5:4 | c5 e5 e5 fs5 e5 d5 b4:4 | d5 d5 b5:4 a5 g5 a5:4 | fs5 e5 d5 e5 fs5:8 | d5 g5 g5 a5 g5 fs5 e5:4 | c5 e5 a5 g5 fs5 e5 d5:4 | b5:4 a5 g5 fs5 a5 d5:4 | g5:4 b4 d5 g5:8';
+SONGS.titol = { bpm: 150, loop: true, chords: 'G C Em D G C D G', tracks: [
+  { ins: 'bell', n: MEL_TITOL, v: 0.7, pan: 0.2 },
+  { ins: 'flute', n: MEL_TITOL, v: 0.45, pan: -0.15, tr: -12 },
+  { gen: 'bass8', ins: 'bass', oct: 2, v: 0.6 },
+  { gen: 'pad', ins: 'strings', oct: 4, v: 0.9 },
+  { gen: 'arp', ins: 'harp', oct: 4, step: 2, v: 0.35, pan: -0.4 },
+  { gen: 'drum', p: ['k.......k.k.....', '....s.......s...', 'j.j.j.j.j.j.j.j.'], len: 16 },
+] };
+SONGS.podi = Object.assign({}, SONGS.titol, { bpm: 132, tracks: [
+  { ins: 'brass', n: MEL_TITOL, v: 0.8, pan: 0.1 }, { ins: 'bell', n: MEL_TITOL, v: 0.55, pan: -0.2, tr: 12 },
+  { gen: 'oompah', ins: 'tuba', alt: 'pizz', oct: 2, v: 0.9 }, { gen: 'pad', ins: 'choir', oct: 4, v: 0.8 },
+  { gen: 'drum', p: ['k.......k.......', '....s.......s..s', 'j...j...j...j...'], len: 16 },
+] });
+const MEL_TAULER = 'a4:4 c5 a4 g4:4 f4:4 | e4 f4 g4:4 c5:4 r:4 | d5:4 c5 as4 a4:4 g4:4 | a4 g4 f4 e4 g4:8 | a4:4 c5 a4 g4:4 f4:4 | d5 e5 f5:4 e5 d5 c5:4 | as4 a4 g4 as4 a4 g4 e4:4 | f4:8 r:8';
+SONGS.tauler = { bpm: 112, loop: true, swing: 0.18, chords: 'F C As C F Dm C F', tracks: [
+  { ins: 'flute', n: MEL_TAULER, v: 0.75, pan: -0.1 },
+  { ins: 'mbox', n: MEL_TAULER, v: 0.35, tr: 12, pan: 0.3 },
+  { gen: 'oompah', ins: 'bassp', alt: 'pizz', oct: 2, v: 0.75 },
+  { gen: 'pad', ins: 'strings', oct: 4, v: 0.55 },
+  { gen: 'drum', p: ['j...j...j...j.j.', '......w.......w.'], len: 16 },
+] };
+const MEL_CURSA = 'a4 a4:1 a4:1 c5 e5 a5:4 g5 e5 | f5 e5 d5 c5 d5:4 c5 a4 | g4 g4:1 g4:1 b4 d5 g5:4 f5 d5 | e5 d5 c5 b4 gs4:8 | a4 a4:1 a4:1 c5 e5 a5:4 g5 e5 | f5 g5 a5 g5 f5 e5 d5:4 | e5 f5 g5:4 b5:4 d6:4 | b5 gs5 e5:4 b4:4 e5:4';
+SONGS.cursa = { bpm: 168, loop: true, chords: 'Am F G E Am F G E', tracks: [
+  { ins: 'lead', n: MEL_CURSA, v: 0.85, pan: 0.15 },
+  { ins: 'bell', n: MEL_CURSA, v: 0.3, tr: 12, pan: -0.3 },
+  { gen: 'bass8', ins: 'bass', oct: 2, v: 0.85 },
+  { gen: 'pad', ins: 'strings', oct: 4, v: 0.5 },
+  { gen: 'drum', p: ['k.....k.k.....k.', '....s.......s.ss', 'h.h.h.h.h.h.h.ho'], len: 16 },
+] };
+const MEL_MIST = 'd4 r f4 r a4 r f4 r | d4 r f4 r as4 a4 gs4 a4 | g4 r as4 r d5 r as4 r | a4 r cs5 r e5 f5 e5 cs5 | d4 r f4 r a4 r f4 r | f5 r d5 r as4 r f4 r | g4 as4 d5 g5 f5 e5 d5 cs5 | a4:4 e4:4 a3:4 r:4';
+SONGS.misteri = { bpm: 100, loop: true, chords: 'Dm Dm Gm A7 Dm As Gm A', tracks: [
+  { ins: 'pizz', n: MEL_MIST, v: 0.9, pan: -0.15 },
+  { ins: 'mbox', n: 'r:16 r:12 a5:4 | r:16 r:8 e6:8 | r:16 r:12 a5:4 | r:16 r:8 cs6:8', v: 0.4, pan: 0.4 },
+  { gen: 'bass', ins: 'bassp', oct: 2, v: 0.6 },
+  { gen: 'pad', ins: 'choir', oct: 3, v: 0.35 },
+  { gen: 'drum', p: ['....w.......w..w'], len: 16 },
+] };
+const MEL_FESTA = 'e5 g5 e5 c5 g4:4 c5:4 | d5 f5 d5 b4 g4:4 b4:4 | e5 g5 c6:4 b5 a5 g5:4 | a5 g5 f5 e5 d5:8 | e5 g5 e5 c5 g4:4 c5:4 | f5 a5 f5 c5 a4:4 f5:4 | e5 d5 c5 d5 e5 f5 d5:4 | c5:4 g4:4 c5:8';
+SONGS.festa = { bpm: 126, loop: true, chords: 'C G7 C G7 C F G7 C', tracks: [
+  { ins: 'clar', n: MEL_FESTA, v: 0.85, pan: 0.1 },
+  { ins: 'harp', n: MEL_FESTA, v: 0.3, tr: 12, pan: -0.35 },
+  { gen: 'oompah', ins: 'tuba', alt: 'pizz', oct: 2, v: 0.85 },
+  { gen: 'drum', p: ['k.......k.......', '....s.......s...', '..h...h...h...h.'], len: 16 },
+] };
+const MEL_CASTELL = 'd5 fs5 a5:4 a5 b5 a5:4 | g5 fs5 e5 d5 e5:4 r:4 | d5 fs5 a5:4 d6 cs6 b5:4 | a5 g5 fs5 e5 a5:8 | fs5:4 e5 d5 a5:4 fs5:4 | g5 a5 b5 a5 g5 fs5 e5:4 | fs5 e5 d5 cs5 e5:4 a4:4 | d5:8 r:4 a4 cs5';
+SONGS.castell = { bpm: 112, loop: true, chords: 'D G D A D G A D', tracks: [
+  { ins: 'gralla', n: MEL_CASTELL, v: 0.85, pan: -0.1 },
+  { ins: 'gralla', n: MEL_CASTELL, v: 0.4, tr: -5, pan: 0.3 },   // the second gralla, a fourth below
+  { gen: 'bass', ins: 'bass', oct: 2, v: 0.6 },
+  { gen: 'drum', p: ['t...t...t.t.t...', 'k.......k.......'], len: 16 },
+] };
+const MEL_VALS = 'b4:4 d5:4 g5:4 | fs5:4 e5:4 d5:4 | e5:4 g5:4 c6:4 | b5:8 a5:4 | b5:4 a5:4 g5:4 | fs5:4 e5:4 b4:4 | c5:4 e5:4 fs5:4 | g5:8 r:4';
+SONGS.vals = { bpm: 138, bar: 12, loop: true, chords: 'G G C D G Em D G', tracks: [
+  { ins: 'mbox', n: MEL_VALS, v: 0.9, pan: 0.15 },
+  { ins: 'flute', n: MEL_VALS, v: 0.4, tr: -12, pan: -0.2 },
+  { gen: 'waltz', ins: 'bassp', alt: 'pizz', oct: 2, v: 0.7 },
+  { gen: 'pad', ins: 'strings', oct: 4, v: 0.4 },
+  { gen: 'drum', p: ['j...j.j.j...'], len: 12 },
+] };
+// jingles (play once)
+SONGS.intro = { bpm: 150, loop: false, chords: 'C C', tracks: [
+  { ins: 'brass', n: 'g4 c5 e5 g5:6 e5 g5:14', v: 0.85 }, { ins: 'brass', n: 'e4 g4 c5 e5:6 c5 e5:14', v: 0.6, pan: 0.3 },
+  { ins: 'bell', n: 'g5 c6 e6 g6:6 e6 g6:14', v: 0.4, pan: -0.3 }, { gen: 'pad', ins: 'strings', oct: 4, v: 0.7 },
+  { gen: 'drum', p: ['k.....k.k.......', 'c...............'] },
+] };
+SONGS.temps = { bpm: 160, loop: false, chords: 'C', tracks: [
+  { ins: 'lead', n: 'c6 g5 e5 c5 g4:8', v: 1 }, { ins: 'brass', n: 'c5 g4 e4 c4 g3:8', v: 0.7 }, { ins: 'bell', n: 'c6 g5 e5 c5 g4:8', v: 0.6, tr: 12 },
+  { gen: 'drum', p: ['k.......c.......'] },
+] };
+SONGS.resultats = { bpm: 140, loop: false, next: 'resloop', chords: 'C F G C', tracks: [
+  { ins: 'brass', n: 'c5 e5 g5 c6:4 g5 c6:4 | a5 c6 a5 f5:4 a5:6 | b5 a5 g5 f5 e5 d5 g5:4 | c6:16', v: 0.8 },
+  { ins: 'bell', n: 'c5 e5 g5 c6:4 g5 c6:4 | a5 c6 a5 f5:4 a5:6 | b5 a5 g5 f5 e5 d5 g5:4 | c6:16', v: 0.35, tr: 12, pan: 0.3 },
+  { gen: 'oompah', ins: 'tuba', alt: 'pizz', oct: 2, v: 0.8 },
+  { gen: 'drum', p: ['k.......k.......', '....s.......s...', 'j.j.j.j.j.j.j.j.'] },
+] };
+SONGS.resloop = { bpm: 112, loop: true, chords: 'C F G C', tracks: [
+  { ins: 'mbox', n: 'e5:4 g5:4 c6:8 | a5:4 c6:4 f5:8 | d5:4 g5:4 b5:8 | c6:12 r:4', v: 0.55 },
+  { gen: 'arp', ins: 'harp', oct: 4, step: 2, v: 0.35 }, { gen: 'pad', ins: 'strings', oct: 4, v: 0.4 },
+  { gen: 'drum', p: ['j...j...j...j...'] },
+] };
+SONGS.victoria = { bpm: 126, loop: false, next: 'podi', chords: 'C C G C', tracks: [
+  { ins: 'brass', n: 'g4 g4:1 g4:1 c5:6 g4 c5 e5 | g5:8 e5:4 c5:4 | d5 d5:1 d5:1 g5:6 f5 e5 d5 | c5:16', v: 0.95 },
+  { ins: 'brass', n: 'e4 e4:1 e4:1 g4:6 e4 g4 c5 | e5:8 c5:4 g4:4 | b4 b4:1 b4:1 d5:6 d5 c5 b4 | g4:16', v: 0.6, pan: 0.3 },
+  { ins: 'bell', n: 'g5 g5:1 g5:1 c6:6 g5 c6 e6 | g6:8 e6:4 c6:4 | d6 d6:1 d6:1 g6:6 f6 e6 d6 | c6:16', v: 0.4, pan: -0.3 },
+  { gen: 'pad', ins: 'strings', oct: 4, v: 0.9 }, { gen: 'pad', ins: 'choir', oct: 4, v: 0.7 },
+  { ins: 'timp', drum: true, n: '43:2 43:1 43:1 48:4 43:4 43:4 | 48:16 | 43:2 43:1 43:1 43:4 43:4 43:4 | 48:2 48:1 48:1 48:12', v: 0.9 },
+  { gen: 'drum', p: ['c...............................................................c'] },
+] };
+// which tune for each moment (minigames pick a mood; Tió and the bells make their own music)
+const MUSICA_MJ = { cav: 'cursa', sacs: 'cursa', salt: 'cursa', baixada: 'cursa', boles: 'cursa', patinatge: 'vals',
+  regals: 'misteri', caganer: 'misteri', pilota: 'festa', canelons: 'festa', tortell: 'festa', pastorets: 'festa', castell: 'castell', tio: null, campanades: null };
+let _jingleKey = null;
+function musicaAra() {
+  if (!musicOn) return null;
+  const sc = G.scene;
+  if (sc === 'titol') return 'titol';
+  if (sc === 'pou') return 'vals';
+  if (sc === 'final') return G.boom ? (G.finalPodi && (!CUR || CUR.name !== 'victoria') ? 'podi' : 'victoria') : null;
+  if (sc === 'mj' && G.mj) {
+    const ph = G.mj.phase;
+    if (ph === 'intro') return 'intro';
+    if (ph === 'joc') return MUSICA_MJ[G.mj.id] === undefined ? 'cursa' : MUSICA_MJ[G.mj.id];
+    if (ph === 'temps') return 'temps';
+    if (ph === 'res') return 'resultats';
+    return null;
+  }
+  return 'tauler';
+}
+// called every frame: switch tunes when the moment changes (a jingle plays once per moment)
+function musicAuto() {
+  if (!AC) return;
+  let want = musicaAra();
+  const key = want + '|' + G.scene + '|' + (G.mj ? G.mj.phase + G.mj.t0 + (G.mj.prova ? 'p' : '') : '');
+  if (want && SONGS[want] && !SONGS[want].loop) {   // a jingle: play once for this moment, then its "next" (or silence)
+    if (_jingleKey === key) return;
+    _jingleKey = key; CUR = null; playSong(want); return;
+  }
+  if (CUR && SONGS[CUR.name] && !SONGS[CUR.name].loop) {   // let a jingle finish, unless the moment changed
+    if (_jingleKey === key || (CUR.name === 'victoria' && want === 'victoria')) return;
+  }
+  if (CUR && want && CUR.name === want) return;
+  if (CUR && CUR.name === 'resloop' && want === 'resultats') return;
+  if (CUR && CUR.name === 'podi' && G.scene === 'final') return;
+  _jingleKey = null;
+  if (!want) { CUR = null; return; }
+  playSong(want);
+}
+function music(on) { musicOn = true; }   // kept for older calls: the tune now follows the scene by itself
+/* ===== L'OCA DE NADAL: THE TV ===== */
 const CONFIG = {
   PUNTS: [3, 2, 1, 0],        // points for 1st, 2nd, 3rd, 4th in a minigame (the running total shows on the board)
   // the public address of the game (GitHub Pages) when it isn't opened from there itself, e.g. 'https://usuari.github.io/oca-de-nadal/'
   URL_WEB: '',
-  PREMIS: [3, 2, 1, 1],       // squares forward for 1st, 2nd, 3rd, 4th in a minigame (nobody gets 0)
+  BONUS_META: 5,              // stars for reaching the Pessebre (which ends the game)
 };
 const W = 320, H = 180;
 const QS = new URLSearchParams(location.search);
@@ -2484,6 +2897,13 @@ const screens = {};  // k -> last screen sent
 function isHuman(k) { return !!(P[k].pid && P[k].on); }
 function owner(pid) { return ORDRE.find(k => P[k].pid === pid); }
 function humans() { return ORDRE.filter(isHuman); }
+// the cousins in this game: only those who joined with a phone (2, 3 or 4), fixed when the game starts.
+// If a phone drops out mid-game, the computer keeps that cousin going until it comes back.
+let JUG = ORDRE.slice();
+function colX(i, step) { step = step || 80; return 160 + (i - (JUG.length - 1) / 2) * step; }   // centred columns
+function laneY(i, base, step) { return base + (i + (4 - JUG.length) / 2) * step; }                  // centred lanes
+// stars for a minigame by place: everyone gets at least one, the winner the most
+function estrellesPer(place) { return Math.max(1, JUG.length - place); }
 
 /* ---------- network ---------- */
 const LET = 'BCDFGHJKLMNPRSTVXZ';
@@ -2503,6 +2923,13 @@ function setAll(mode, extraFn) { ORDRE.forEach(k => setScreen(k, mode, extraFn ?
 function ocupats() { return ORDRE.filter(k => P[k].pid && P[k].on); }
 function sendTria(pid) { sendPant(pid, 'tria', { who: null, ocupats: ocupats() }); }
 function refreshTria() { for (const pid in known) if (!owner(pid)) sendTria(pid); }
+// the phone flashes (good / bad / win) and shows the player's stars
+const _fxT = {};
+function fx(k, kind, n) {
+  const now = performance.now(); if (kind !== 'win' && _fxT[k] && now - _fxT[k] < 150) return; _fxT[k] = now;
+  if (kind === 'bad' && G.scene === 'mj') sfx.bad();
+  if (P[k].pid) NET.send(P[k].pid, { t: 'fx', kind, n });
+}
 function lobbyScreen(k) {
   const n = humans().length;
   setScreen(k, 'lobby', { nivell: P[k].nivell, text: n < 2 ? 'Esperant els cosins...' : n + ' cosins a punt!', jocs: LLISTA.map(id => [id, MINIJOCS[id].emoji || '🎲', MINIJOCS[id].curt || MINIJOCS[id].titol]) });
@@ -2552,43 +2979,6 @@ function urlMando() {
   return base ? base + 'mando.html?sala=' + SALA : '';
 }
 function obrirMandoLocal() { window.open('mando.html?sala=' + SALA + '&local=1', '_blank'); }
-
-/* ---------- audio (original little tunes, WebAudio) ---------- */
-let AC = null, mute = false, musicOn = false, musicStep = 0, musicTimer = null;
-function audioOn() { try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) {} }
-function beep(f, d, type, vol, when, f2) {
-  if (!AC || mute) return;
-  const t = AC.currentTime + (when || 0); const o = AC.createOscillator(); const g = AC.createGain();
-  o.type = type || 'square'; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
-  g.gain.setValueAtTime(vol || 0.06, t); g.gain.exponentialRampToValueAtTime(0.0008, t + d);
-  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + d + 0.02);
-}
-const N = n => 440 * Math.pow(2, (n - 69) / 12);
-const sfx = {
-  join() { beep(N(72), .08); beep(N(79), .12, 'square', .06, .08); },
-  step() { beep(N(84), .05, 'square', .04); },
-  dice() { for (let i = 0; i < 6; i++) beep(rnd(300, 900), .04, 'square', .03, i * .06); },
-  land() { beep(N(76), .08); beep(N(83), .14, 'square', .06, .08); },
-  oca() { beep(330, .14, 'sawtooth', .07, 0, 280); beep(330, .18, 'sawtooth', .07, .18, 260); },
-  tap() { beep(rnd(180, 240), .04, 'triangle', .07); },
-  pop() { beep(N(88), .05, 'square', .04); beep(N(91), .07, 'square', .04, .05); },
-  win() { [72, 76, 79, 84, 79, 84].forEach((n, i) => beep(N(n), .16, 'square', .06, i * .12)); },
-  go() { beep(N(84), .3, 'square', .07); },
-  tick() { beep(N(72), .1, 'square', .05); },
-  slide() { beep(900, .5, 'triangle', .06, 0, 200); },
-  ploof() { beep(220, .3, 'triangle', .08, 0, 80); },
-};
-// an original, jolly little loop (not a real carol)
-const MEL = [76, 79, 81, 79, 76, 74, 72, 0, 74, 76, 79, 76, 74, 72, 74, 0, 76, 79, 81, 84, 83, 81, 79, 0, 81, 79, 76, 74, 72, 74, 72, 0];
-const BAS = [48, 0, 55, 0, 48, 0, 55, 0, 50, 0, 57, 0, 43, 0, 50, 0, 48, 0, 55, 0, 53, 0, 60, 0, 50, 0, 55, 0, 48, 0, 48, 0];
-function music(on) {
-  musicOn = on;
-  if (on && !musicTimer) musicTimer = setInterval(() => {
-    if (!musicOn || !AC || mute) return; const i = musicStep++ % MEL.length;
-    if (MEL[i]) beep(N(MEL[i]), .2, 'triangle', .05); if (BAS[i]) beep(N(BAS[i]), .22, 'square', .018);
-    if (i % 4 === 0) beep(4000, .02, 'square', .008);
-  }, 190);
-}
 
 /* ---------- drawing helpers ----------
    The screen is 640x360 real pixels (exactly 3x on a 1080p TV) and the game is laid out in 320x180 units:
@@ -2855,10 +3245,10 @@ for (let r = 4; r >= 1; r--) RING.push([10, r]);
 const OCAS = [5, 9, 14, 18, 23, 27, 32, 36, 41, 45];
 const TRINEU = 6, TRINEU_FINS = 12, POU = 31;
 // the order the minigames appear on the board (all 17 come round about twice); the practice list uses the same order
-const LLISTA = ['cav', 'sacs', 'tio', 'regals', 'salt', 'canelons', 'patinatge', 'campanades', 'caganer', 'silvestre', 'pilota', 'tortell', 'baixada', 'boles', 'castell', 'carta', 'pastorets', 'pou'];
+const LLISTA = ['cav', 'sacs', 'tio', 'regals', 'salt', 'canelons', 'patinatge', 'campanades', 'caganer', 'pilota', 'tortell', 'baixada', 'boles', 'castell', 'pastorets'];
 let T = [];
 function buildBoard() {
-  const cyc = LLISTA.filter(id => id !== 'pou' && MINIJOCS[id]); let n = 0; T = [];
+  const cyc = LLISTA.filter(id => MINIJOCS[id]); let n = 0; T = [];
   for (let i = 0; i < META; i++) T.push(i === 0 ? 'sortida' : OCAS.includes(i) ? 'oca' : i === TRINEU ? 'trineu' : i === POU ? 'pou' : cyc[n++ % cyc.length]);
 }
 const TCOL = { sortida: '#3fae4a', oca: '#e8e8f0', trineu: '#d83a3a', pou: '#6a6a7a' };
@@ -3005,7 +3395,7 @@ function drawTitol() {
     txt(hum ? (P[k].nivell === 'adult' ? 'Adult' : 'Nen/a') : (P[k].pid ? '...' : 'lliure'), x + 23, y + 61, { al: 'c', c: hum ? '#fff6b0' : '#9a9ab8' });
   });
   const n = humans().length;
-  txt(n ? 'Premeu COMENÇAR al mòbil' : 'Agafeu els mòbils!', 107, 168, { al: 'c', c: '#ffd84a', o: '#1a1030' });
+  txt(n ? 'Premeu COMENÇAR al mòbil' : 'De 2 a 4 cosins: agafeu els mòbils!', 107, 168, { al: 'c', c: '#ffd84a', o: '#1a1030' });
   panel(220, 132, 94, 42, 'rgba(20,14,48,.85)', '#120a1a');
   const pj = MINIJOCS[LLISTA[G.prIdx || 0]];
   txt('Practicar un joc:', 267, 134, { al: 'c', c: '#ffd84a' });
@@ -3016,15 +3406,15 @@ function drawTitol() {
 
 /* ---------- BOARD scene ---------- */
 function drawHUD() {
-  ORDRE.forEach((k, i) => {
-    const x = 4 + i * 79, y = 3, act = G.actiu === k;
+  JUG.forEach((k, i) => {
+    const x = Math.round(colX(i, 79) - 37.5), y = 3, act = G.actiu === k;
     panel(x, y, 75, 22, act ? CHARS[k].col : shade(CHARS[k].col, 0.55), act ? '#ffffff' : '#120a1a');
     headChip(k, x + 3, y + 6);
     txt(CHARS[k].nom, x + 21, y + 3, { c: '#fff', sh: '#000' });
     const p = P[k].pos;
     txt(p >= META ? 'Pessebre!' : (p ? 'casella ' + p : 'sortida'), x + 21, y + 12, { c: '#fff6d0', sh: '#000' });
     puntsTxt(String(P[k].punts), x + 73, y + 12);
-    if (!isHuman(k)) txt('auto', x + 72, y + 3, { al: 'r', c: 'rgba(255,255,255,.6)' });
+    if (!isHuman(k)) txt('sense mòbil', x + 72, y + 3, { al: 'r', c: 'rgba(255,255,255,.6)' });
   });
 }
 function token(k, x, y, big) {
@@ -3036,10 +3426,10 @@ function token(k, x, y, big) {
 }
 function drawPieces() {
   const groups = {};
-  ORDRE.forEach(k => { const p = Math.min(META, P[k].pos); (groups[p] = groups[p] || []).push(k); });
+  JUG.forEach(k => { const p = Math.min(META, P[k].pos); (groups[p] = groups[p] || []).push(k); });
   // the active one in big, on the left of the Pessebre
   if (G.actiu && G.scene === 'tauler') { const k = G.actiu; sprC(ctx, P[k].hop > 0 ? k + '_jump' : k + '_wave', Math.floor(G.time * 2) % 2, PX + 26, PY + PH - 3, false, 2); }
-  const order = ORDRE.filter(k => k !== G.actiu).concat(G.actiu ? [G.actiu] : []);
+  const order = JUG.filter(k => k !== G.actiu).concat(G.actiu ? [G.actiu] : []);
   const OFF = { 1: [[0, 0]], 2: [[-4, 0], [4, 0]], 3: [[-5, -3], [5, -3], [0, 3]], 4: [[-5, -3], [5, -3], [-5, 3], [5, 3]] };
   order.forEach(k => {
     const p = Math.min(META, P[k].pos); const grp = groups[p]; const idx = grp.indexOf(k); const n = grp.length;
@@ -3084,16 +3474,17 @@ function drawTauler() {
 let running = false;
 function comencar() {
   if (running) return; running = true; audioOn(); music(false);
+  JUG = humans().length ? humans() : ORDRE.slice();
   ORDRE.forEach(k => { P[k].pos = 0; P[k].total = 0; P[k].punts = 0; P[k].hop = 0; });
-  G.guanyador = null; G.torn = 0; G.finalReady = false;
+  G.guanyador = null; G.arribat = null; G.torn = 0; G.finalReady = false; G.vistos = new Set();
   partida().catch(e => { console.error(e); G.log.push(String(e && e.stack || e)); });
 }
 async function partida() {
   G.scene = 'tauler';
   setAll('espera', () => ({ text: 'Mira la tele!' }));
-  await bannerMsg('Som-hi, cosins!', 'Qui arribarà primer al Pessebre?', 2400);
+  await bannerMsg('Som-hi, cosins!', 'Guanyeu estrelles als jocs!', 2400);
   while (!G.guanyador) {
-    const k = ORDRE[G.torn % ORDRE.length];
+    const k = JUG[G.torn % JUG.length];
     await torn(k);
     G.torn++;
   }
@@ -3108,7 +3499,7 @@ async function torn(k) {
     again = false;
     const n = await tirarDau(k);
     await moure(k, n);
-    if (P[k].pos >= META) { G.guanyador = k; break; }
+    if (P[k].pos >= META) { await arribar(k); break; }
     const t = T[P[k].pos];
     await wait(250);
     if (t === 'oca') {
@@ -3123,12 +3514,92 @@ async function torn(k) {
       await saltar(k, TRINEU_FINS);
       again = true;
     } else if (t === 'pou') {
-      await minijoc('pou', k);
+      const r = await pouDesitjos(k);
+      if (r === 'tira') again = true;
+      if (P[k].pos >= META) { await arribar(k); break; }
     } else if (MINIJOCS[t]) {
       await minijoc(t, k);
     }
     if (again && !G.guanyador) { setScreen(k, 'espera', { text: 'Tornes a tirar!' }); await bannerMsg('Tornes a tirar, ' + CHARS[k].nom + '!', null, 1300, CHARS[k].fosc); }
   }
+}
+// reaching the Pessebre: bonus stars, and the game ends (whoever has most stars wins)
+async function arribar(k) {
+  G.arribat = k; P[k].punts += CONFIG.BONUS_META; sfx.win(); fx(k, 'win', P[k].punts);
+  await bannerMsg(Art(k) + ' arriba al Pessebre!', '+' + CONFIG.BONUS_META + ' estrelles', 2600, CHARS[k].fosc);
+  G.guanyador = k;
+}
+/* ---- the wishing well: a wheel of surprises; the player stops it from the phone. Every result helps. ---- */
+const DESITJOS = [
+  { id: 'dues', txt: 'Dues estrelles!', col: '#f4c430', ic: 'estrella' },
+  { id: 'tothom', txt: 'Una estrella per a tothom!', col: '#3fae4a', ic: 'regals' },
+  { id: 'roba', txt: 'Robes una estrella al primer!', col: '#c8342c', ic: 'caganer' },
+  { id: 'tira', txt: 'Tornes a tirar!', col: '#3a7ad8', ic: 'oca' },
+  { id: 'avanca', txt: 'Avances 3 caselles!', col: '#9a5ae8', ic: 'trineu' },
+  { id: 'una', txt: 'Una estrella!', col: '#e07818', ic: 'estrelleta' },
+];
+async function pouDesitjos(k) {
+  G.scene = 'pou'; G.pou = { k, ang: Math.random() * 6.28, vel: 9, stop: false, res: null };
+  setAll('espera', x => ({ text: x === k ? '' : 'El pou dels desitjos!' }));
+  setScreen(k, 'pad', { text: 'Atura la roda!', botons: [{ id: 'a', label: 'ATURA!', color: 'verd' }] }); P[k].bq = {};
+  sfx.oca(); await wait(1400); P[k].bq = {};
+  const t0 = G.time;
+  while (!(pr(k, 'a') || G.keyDau || (!isHuman(k) && G.time - t0 > 1.5) || G.time - t0 > 7)) await wait(40);
+  G.keyDau = false; G.pou.stop = true; setScreen(k, 'espera', { text: 'Mira la tele!' });
+  while (G.pou.vel > 0.05) await wait(40);
+  const n = DESITJOS.length, seg = Math.floor((((-G.pou.ang - Math.PI / 2) % 6.2832) + 6.2832) % 6.2832 / (6.2832 / n));
+  const d = DESITJOS[seg]; G.pou.res = d; sfx.win(); sfx.star();
+  let msg = d.txt;
+  if (d.id === 'dues') P[k].punts += 2;
+  if (d.id === 'una') P[k].punts += 1;
+  if (d.id === 'tothom') JUG.forEach(x => P[x].punts++);
+  if (d.id === 'roba') {
+    const top = JUG.filter(x => x !== k).sort((a, b) => P[b].punts - P[a].punts)[0];
+    if (top && P[top].punts > 0 && P[top].punts >= P[k].punts) { P[top].punts--; P[k].punts++; msg = 'Robes una estrella ' + (top === 'ernest' ? "a l'Ernest" : 'a ' + art(top)) + '!'; }
+    else { P[k].punts += 2; msg = 'Ja vas primer: dues estrelles!'; }
+  }
+  fx(k, 'win', P[k].punts);
+  await wait(900); await bannerMsg(msg, null, 2200, d.col);
+  G.scene = 'tauler'; G.pou = null;
+  if (d.id === 'avanca') await moure(k, 3);
+  return d.id;
+}
+function drawPou() {
+  ctx.drawImage(BG_NIT, 0, 0); drawSnow(G.dt);
+  const p = G.pou; if (!p) return;
+  if (p.stop) p.vel *= Math.pow(0.35, G.dt); p.ang += p.vel * G.dt;
+  { const sg = Math.floor(p.ang / (6.2832 / DESITJOS.length)); if (sg !== p.lastSg && !p.res && p.vel > 0.05) { p.lastSg = sg; sfx.wheel(); } }
+  // the well, with the player looking in
+  const wx = 84, wy = 150;
+  sprC(ctx, p.k + '_wave', Math.floor(G.time * 2) % 2, wx + 30, wy + 4, true, 1.3);
+  rect(wx - 22, wy - 16, 44, 18, '#3a3a48'); for (let y = 0; y < 3; y++) for (let x = 0; x < 5; x++) rect(wx - 21 + x * 9 + (y % 2) * 4, wy - 15 + y * 6, 7, 4, y % 2 ? '#8a8a9a' : '#a0a0b0');
+  rect(wx - 20, wy - 50, 3, 34, '#6a4424'); rect(wx + 17, wy - 50, 3, 34, '#6a4424');
+  rect(wx - 26, wy - 56, 52, 6, '#8a4a2a'); rect(wx - 22, wy - 60, 44, 4, '#a85a32'); rect(wx - 26, wy - 53, 52, 2, '#e8eaf8');
+  for (let i = 0; i < 6; i++) { const a = G.time * 2 + i; rect(wx - 14 + i * 5, wy - 22 - Math.abs(Math.sin(a)) * 8, 1.5, 1.5, '#fff6b0'); }
+  txt('El pou dels desitjos', 84, 22, { f: 'J', al: 'c', c: '#fff2a0|#e07818', o: '#1a1020' });
+  // the wheel: drawn pixel by pixel, segments of colour with their picture
+  const cx = 222, cy = 98, R = 54, n = DESITJOS.length;
+  const key = Math.round(p.ang * 40);
+  if (p._k !== key) {
+    p._k = key; const c = p._c || (p._c = document.createElement('canvas')); c.width = c.height = R * 4 + 4; const g = c.getContext('2d'); const id = g.createImageData(c.width, c.height), dd = id.data;
+    const cols = DESITJOS.map(d => hexRGB(d.col));
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      const dx = (x - c.width / 2 + 0.5) / 2, dy = (y - c.height / 2 + 0.5) / 2, rr = Math.hypot(dx, dy); if (rr > R + 1) continue;
+      const i4 = (y * c.width + x) * 4; let rgb;
+      if (rr > R - 1) rgb = [26, 16, 32];
+      else if (rr < 6) rgb = rr < 5 ? [244, 236, 216] : [26, 16, 32];
+      else { let a = Math.atan2(dy, dx) - p.ang; a = ((a % 6.2832) + 6.2832) % 6.2832; const sgi = Math.floor(a / (6.2832 / n)); const edge = (a / (6.2832 / n)) % 1; rgb = cols[sgi]; if (edge < 0.03 || edge > 0.97) rgb = [26, 16, 32]; else if (rr > R - 5) rgb = rgb.map(v => Math.min(255, v + 40)); }
+      dd[i4] = rgb[0]; dd[i4 + 1] = rgb[1]; dd[i4 + 2] = rgb[2]; dd[i4 + 3] = 255;
+    }
+    g.putImageData(id, 0, 0);
+  }
+  ctx.drawImage(p._c, cx - R - 1, cy - R - 1, R * 2 + 2, R * 2 + 2);
+  DESITJOS.forEach((d, i) => { const a = p.ang + (i + 0.5) * 6.2832 / n; icon(ctx, d.ic, cx + Math.cos(a) * R * 0.62, cy + Math.sin(a) * R * 0.62, 1); });
+  rect(cx - 4, cy - R - 8, 9, 3, '#ffffff'); rect(cx - 2, cy - R - 5, 5, 3, '#ffffff'); rect(cx - 1, cy - R - 2, 3, 2, '#ffffff');   // the pointer
+  if (!p.res) { const cur = DESITJOS[Math.floor((((-p.ang - Math.PI / 2) % 6.2832) + 6.2832) % 6.2832 / (6.2832 / n)) % n]; txt(cur.txt, cx, cy + R + 6, { al: 'c', c: '#ffffff', o: '#1a1020' }); }
+  else txt(p.res.txt, cx, cy + R + 6, { al: 'c', c: '#fff2a0', o: '#1a1020' });
+  if (!p.stop) txt('Atura la roda des del mòbil!', 160, 168, { al: 'c', c: '#d8d0ff', sh: '#000' });
+  drawBanner();
 }
 async function tirarDau(k) {
   P[k].dau = false;
@@ -3167,16 +3638,26 @@ async function saltar(k, to) {   // a big jump straight to a square (oca, sled)
 // what each phone shows during a minigame: a fixed screen, or a function (k, state) for games played in turns
 function refreshMando(st) {
   const MG = G.mj && G.mj.MG; if (!MG) return;
-  ORDRE.forEach(x => { const sc = typeof MG.mando === 'function' ? MG.mando(x, st) : MG.mando; setScreen(x, sc.mode, sc); });
+  ORDRE.forEach(x => { if (!JUG.includes(x)) { setScreen(x, 'espera', { text: 'Mira la tele!' }); return; } const sc = typeof MG.mando === 'function' ? MG.mando(x, st) : MG.mando; setScreen(x, sc.mode, Object.assign({ punts: P[x].punts }, sc)); });
 }
 async function minijoc(id, k, practica) {
   const MG = MINIJOCS[id]; G.nMJ++;
-  const st = MG.init(k);
+  let st = MG.init(k);
   G.mj = { id, MG, st, phase: 'intro', t0: G.time, who: k };
   G.scene = 'mj';
   setAll('espera', () => ({ text: MG.titol + '!' }));
   ORDRE.forEach(x => { P[x].tapq = 0; P[x].x = 0.5; P[x].tx = 0; P[x].ty = 0; P[x].bq = {}; });
   await wait(3600);
+  // the first time a minigame appears in a game: a short practice round that doesn't count
+  if (!practica && G.vistos && !G.vistos.has(id) && !MG.noProva) {
+    G.vistos.add(id);
+    const pst = MG.init(k); G.mj.st = pst; G.mj.prova = true;
+    G.mj.phase = 'joc'; G.mj.t0 = G.time; ORDRE.forEach(x => { P[x].tapq = 0; P[x].bq = {}; }); refreshMando(pst);
+    const t0 = G.time; while (!pst.done && G.time - t0 < (MG.prova || 9)) await wait(50);
+    G.mj.prova = false; setAll('espera', () => ({ text: 'Ara de veritat!' }));
+    G.mj.phase = 'intro2'; G.mj.t0 = G.time; await wait(1800);
+    st = MG.init(k); G.mj.st = st; G.mj.pops = []; ORDRE.forEach(x => { P[x].tapq = 0; P[x].bq = {}; });
+  }
   G.mj.phase = 'compte'; G.mj.t0 = G.time;
   for (let i = 0; i < 3; i++) { sfx.tick(); await wait(700); }
   sfx.go();
@@ -3188,26 +3669,15 @@ async function minijoc(id, k, practica) {
   G.mj.phase = 'temps'; G.mj.t0 = G.time; sfx.win();
   await wait(1400);
   if (MG.noPremis) { G.scene = practica ? 'titol' : 'tauler'; G.mj = null; return; }
-  // results: rank by score, ties share the better place
+  // results: rank by score, ties share the better place; stars by place (nobody moves: only the player whose turn it is moves)
   const sc = MG.scores(st);
-  const ranked = ORDRE.slice().sort((a, b) => sc[b] - sc[a]);
-  const premi = {}; const place = {};
-  ranked.forEach((x, i) => { const pl = ranked.findIndex(y => sc[y] === sc[x]); place[x] = pl; premi[x] = CONFIG.PREMIS[pl] || 1; });
-  const punts = {}; ranked.forEach(x => { punts[x] = CONFIG.PUNTS[place[x]] || 0; if (!practica) { P[x].total += sc[x]; P[x].punts += punts[x]; } });
-  G.mj.res = { ranked, sc, premi, place, punts, practica }; G.mj.phase = 'res'; G.mj.t0 = G.time;
-  await wait(4300);
-  if (practica) { G.mj = null; return; }
-  G.scene = 'tauler'; G.mj = null;
-  await bannerMsg('Premis!', 'Tothom avança', 1100);
-  const left = Object.assign({}, premi);
-  while (ORDRE.some(x => left[x] > 0 && P[x].pos < META)) {
-    ORDRE.forEach(x => { if (left[x] > 0 && P[x].pos < META) { P[x].pos++; left[x]--; P[x].hop = 1; } });
-    sfx.step();
-    const t0 = G.time; while (G.time - t0 < 0.28) { const f = 1 - (G.time - t0) / 0.28; ORDRE.forEach(x => { if (P[x].hop > 0) P[x].hop = f; }); await wait(16); }
-    ORDRE.forEach(x => P[x].hop = 0);
-  }
-  await wait(400);
-  if (!G.guanyador) { const arr = ORDRE.filter(x => P[x].pos >= META).sort((a, b) => (P[b].punts - P[a].punts) || (P[b].total - P[a].total)); if (arr.length) G.guanyador = arr[0]; }
+  const ranked = JUG.slice().sort((a, b) => sc[b] - sc[a]);
+  const place = {}, punts = {};
+  ranked.forEach(x => { place[x] = ranked.findIndex(y => sc[y] === sc[x]); punts[x] = sc[x] > 0 ? estrellesPer(place[x]) : 1; if (!practica) { P[x].total += sc[x]; P[x].punts += punts[x]; } });
+  ranked.forEach(x => fx(x, place[x] === 0 ? 'win' : 'ok', P[x].punts));
+  G.mj.res = { ranked, sc, place, punts, practica }; G.mj.phase = 'res'; G.mj.t0 = G.time; sfx.cheer();
+  await wait(4800);
+  G.scene = practica ? 'titol' : 'tauler'; G.mj = null;
 }
 // taps from a phone, at most ~12 per second (so nobody breaks the game)
 function takeTaps(k, dt, st) {
@@ -3239,22 +3709,22 @@ function timeBar(f) {
 /* ---- 2. LA CAVALCADA DE REIS: catch the sweets with your basket ---- */
 MINIJOCS.cav = {
   col: '#d4a52a', emoji: '👑', curt: 'Cavalcada',
-  titol: 'La Cavalcada', instr: ['Mou el dit pel mòbil i', 'agafa caramels amb la cistella!'], icona: 'cav', durada: 20,
+  titol: 'La Cavalcada', instr: ['Mou el dit pel mòbil: agafa caramels', 'amb la cistella, però no el carbó!'], icona: 'cav', durada: 20,
   mando: { mode: 'lliscar', text: 'Agafa caramels!' },
   init() {
     const s = { t: 0, done: false, fx: 30, fdir: 1, rei: Math.floor(Math.random() * 3), sweets: [], spawn: 0, k: {} };
-    ORDRE.forEach((k, i) => s.k[k] = { bx: 40 + i * 80, n: 0, tgt: 40 + i * 80, react: rnd(0.25, 0.5), rt: 0 });
+    JUG.forEach((k, i) => s.k[k] = { bx: colX(i), n: 0, tgt: colX(i), react: rnd(0.25, 0.5), rt: 0, soot: 0 });
     return s;
   },
   update(s, dt) {
     s.t += dt; if (s.t >= this.durada) { s.done = true; return; }
     s.fx += s.fdir * 42 * dt; if (s.fx > 300) s.fdir = -1; if (s.fx < 20 && s.t > 3) s.fdir = 1;
     s.spawn -= dt;
-    if (s.spawn <= 0 && s.fx > 0 && s.fx < W) { s.spawn = rnd(0.28, 0.5); s.sweets.push({ x: s.fx + rnd(-6, 6), y: 52, vx: rnd(-55, 55), vy: rnd(-70, -35), c: ['#e8403a', '#3a7ad8', '#3fae4a', '#f4c430', '#ff7fb0', '#ffffff'][Math.floor(Math.random() * 6)] }); }
-    ORDRE.forEach(k => {
+    if (s.spawn <= 0 && s.fx > 0 && s.fx < W) { s.spawn = rnd(0.28, 0.5); s.sweets.push({ x: s.fx + rnd(-6, 6), y: 52, vx: rnd(-55, 55), vy: rnd(-70, -35), coal: s.t > 2 && Math.random() < 0.22, c: ['#e8403a', '#3a7ad8', '#3fae4a', '#f4c430', '#ff7fb0', '#ffffff'][Math.floor(Math.random() * 6)] }); }
+    JUG.forEach(k => {
       const q = s.k[k];
       if (isHuman(k)) q.tgt = 16 + P[k].x * 288;
-      else { q.rt -= dt; if (q.rt <= 0) { q.rt = q.react; const c = s.sweets.filter(w => w.vy > 0 || w.y < 120).sort((a, b) => b.y - a.y)[Math.floor(Math.random() * 2)]; if (c) q.tgt = c.x + c.vx * 0.8; } }
+      else { q.rt -= dt; if (q.rt <= 0) { q.rt = q.react; const c = s.sweets.filter(w => !w.coal && (w.vy > 0 || w.y < 120)).sort((a, b) => b.y - a.y)[Math.floor(Math.random() * 2)]; if (c) q.tgt = c.x + c.vx * 0.8; } }
       const sp = isHuman(k) ? 400 : 75;
       q.bx += clamp(q.tgt - q.bx, -sp * dt, sp * dt); q.bx = clamp(q.bx, 12, 308);
     });
@@ -3262,14 +3732,15 @@ MINIJOCS.cav = {
       w.vy += 95 * dt; w.x += w.vx * dt; w.y += w.vy * dt; if (w.x < 4 || w.x > 316) w.vx *= -1;
       if (!w.gone && w.vy > 0 && w.y >= 150 && w.y < 160) {
         let best = null, bd = 1e9;
-        ORDRE.forEach(k => { const q = s.k[k]; const half = 10 * (1 + 0.9 * aj(k)); const d = Math.abs(w.x - q.bx); if (d < half && d < bd) { bd = d; best = k; } });
-        if (best) { w.gone = true; s.k[best].n++; s.k[best].flash = 0.3; sfx.pop(); }
+        JUG.forEach(k => { const q = s.k[k]; const half = 10 * (1 + 0.9 * aj(k)); const d = Math.abs(w.x - q.bx); if (d < half && d < bd) { bd = d; best = k; } });
+        if (best && w.coal) { w.gone = true; const q = s.k[best]; q.n = Math.max(0, q.n - 1); q.soot = 1.2; sfx.ploof(); fx(best, 'bad', q.n); pop(q.bx, 120, 'Carbó!', '#1a1a1a', '#ffffff'); }
+        else if (best) { w.gone = true; s.k[best].n++; s.k[best].flash = 0.3; sfx.pop(); fx(best, 'good', s.k[best].n); pop(s.k[best].bx, 140, '+1', CHARS[best].col); }
       }
     }
     s.sweets = s.sweets.filter(w => !w.gone && w.y < 190);
-    ORDRE.forEach(k => s.k[k].flash = Math.max(0, (s.k[k].flash || 0) - dt));
+    JUG.forEach(k => { s.k[k].flash = Math.max(0, (s.k[k].flash || 0) - dt); s.k[k].soot = Math.max(0, s.k[k].soot - dt); });
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
     if (!this.bg) this.bg = off(W, H, g => {
       dgrad(g, 0, 0, W, 120, [[0, '#0e1236'], [1, '#3a2a6a']], 8);
@@ -3284,14 +3755,14 @@ MINIJOCS.cav = {
     });
     ctx.drawImage(this.bg, 0, 0);
     drawFloat(s.fx, 96, s.rei, s.fdir < 0);
-    s.sweets.forEach(w => { rect(w.x - 2, w.y - 1, 4, 3, w.c); rect(w.x - 3, w.y, 1, 1, w.c); rect(w.x + 2, w.y, 1, 1, w.c); rect(w.x - 1, w.y - 1, 1, 1, '#fff'); });
-    ORDRE.forEach((k, i) => {
+    s.sweets.forEach(w => { if (w.coal) { rect(w.x - 3, w.y - 2, 6, 5, '#1a1a1e'); rect(w.x - 2, w.y - 3, 3, 1, '#1a1a1e'); rect(w.x - 1, w.y - 2, 2, 1, '#5a5a6a'); return; } rect(w.x - 2, w.y - 1, 4, 3, w.c); rect(w.x - 3, w.y, 1, 1, w.c); rect(w.x + 2, w.y, 1, 1, w.c); rect(w.x - 1, w.y - 1, 1, 1, '#fff'); });
+    JUG.forEach((k, i) => {
       const q = s.k[k]; const half = Math.round(10 * (1 + 0.9 * aj(k)));
       sprC(ctx, k + '_jump', 0, q.bx, 178, false);
       basket(q.bx, 155, half, CHARS[k].col, q.flash > 0);
-      panel(4 + i * 79, 3, 75, 15, CHARS[k].col, '#1a1020');
-      txt(CHARS[k].nom + ': ' + q.n, 41 + i * 79, 6, { al: 'c', c: '#fff', sh: '#000' });
+      if (q.soot > 0) { const h = sprLH(k + '_jump'); rect(q.bx - 3, 178 - h + 3, 7, 3, '#1a1a1a'); }
     });
+    chips(k => s.k[k].n);
     timeBar(s.t / this.durada);
   },
 };
@@ -3314,10 +3785,10 @@ MINIJOCS.salt = {
   titol: 'Salt de llargada', instr: ['Corre sol! Toca SALTA', 'quan arribis a la ratlla blanca!'], icona: 'salt', durada: 99,
   mando: { mode: 'boto', label: 'SALTA!', text: 'A la ratlla!', color: 'blau' },
   LINE: 160,
-  init() { const s = { t: 0, done: false, ronda: 0, pause: 0, k: {} }; ORDRE.forEach(k => s.k[k] = { best: 0, marks: [] }); this.reset(s); return s; },
+  init() { const s = { t: 0, done: false, ronda: 0, pause: 0, k: {} }; JUG.forEach(k => s.k[k] = { best: 0, marks: [] }); this.reset(s); return s; },
   reset(s) {
     s.ronda++; s.pause = 0;
-    ORDRE.forEach(k => { const q = s.k[k]; Object.assign(q, { x: 58, st: 'run', v: rnd(48, 52), air: 0, from: 0, to: 0, dist: 0, cpuOff: rnd(-18, 14) }); P[k].tapq = 0; });
+    JUG.forEach(k => { const q = s.k[k]; Object.assign(q, { tumble: 0, x: 58, st: 'run', v: rnd(48, 52), air: 0, from: 0, to: 0, dist: 0, cpuOff: rnd(-18, 14) }); P[k].tapq = 0; });
   },
   jump(q, k) {
     const win = 26 * (1 + 1.6 * aj(k));
@@ -3328,7 +3799,7 @@ MINIJOCS.salt = {
     s.t += dt;
     if (s.pause > 0) { s.pause -= dt; if (s.pause <= 0) { if (s.ronda >= 2) s.done = true; else this.reset(s); } return; }
     let alldone = true;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k];
       if (q.st === 'run') {
         alldone = false; q.x += q.v * dt;
@@ -3338,13 +3809,16 @@ MINIJOCS.salt = {
         if (q.x <= 80) P[k].tapq = 0;
       } else if (q.st === 'air') {
         alldone = false; q.air += dt / 0.85;
-        if (q.air >= 1) { q.st = 'done'; const m = Math.round(q.dist / 21 * 10) / 10; q.m = m; q.best = Math.max(q.best, m); q.marks.push(m); sfx.ploof(); }
+        if (q.air >= 1) { q.st = 'done'; const m = Math.round(q.dist / 21 * 10) / 10; q.m = m; q.best = Math.max(q.best, m); q.marks.push(m); sfx.ploof(); const fy = laneY(JUG.indexOf(k), 75, 28);
+          if (q.qual < 0.35) { q.tumble = 1; pop(q.to, fy - 34, ['Patapam!', 'Ups!', 'Al sorral!'][Math.floor(Math.random() * 3)], '#ffffff', CHARS[k].fosc); fx(k, 'bad', 0); }
+          else if (q.qual > 0.85) { pop(q.to, fy - 34, 'Superbo!', '#fff2a0', CHARS[k].fosc); fx(k, 'good', 1); } }
       }
     });
     if (alldone) s.pause = 1.6;
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].best); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].best); return o; },
   draw(s) {
+    if (this.bgN !== JUG.length) { this.bg = null; this.bgN = JUG.length; }
     if (!this.bg) this.bg = off(W, H, g => {
       dgrad(g, 0, 0, W, 50, [[0, '#7ab0e8'], [1, '#d0e0f4']], 5);
       // the stands, snowy, with a crowd
@@ -3354,8 +3828,8 @@ MINIJOCS.salt = {
       g.fillStyle = '#f4f6ff'; g.fillRect(0, 20, W, 3);
       g.txt('OLIMPÍADES DE NADAL', 4, 8, { c: '#ffffff', sh: '#1a2a4a' });
       dgrad(g, 0, 50, W, 130, [[0, '#3a8a3a'], [1, '#2a6a2a']], 4);
-      for (let i = 0; i < 4; i++) {
-        const y = 58 + i * 28;
+      for (let i = 0; i < JUG.length; i++) {
+        const y = laneY(i, 58, 28);
         dgrad(g, 44, y, 116, 20, [[0, '#c8583a'], [1, '#a8442a']], 3);
         g.fillStyle = '#f4f0e8'; g.fillRect(44, y, 116, 1); g.fillRect(44, y + 19, 116, 1);
         dgrad(g, 162, y, 158, 20, [[0, '#f0d890'], [1, '#d8b868']], 3);
@@ -3365,25 +3839,39 @@ MINIJOCS.salt = {
     });
     ctx.drawImage(this.bg, 0, 0);
     txt('Ronda ' + s.ronda + ' de 2', 316, 8, { al: 'r', c: '#1a2a4a' });
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const fy = 75 + i * 28;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const fy = laneY(i, 75, 28);
       q.marks.forEach(m => { const mx = this.LINE + m * 21; rect(mx, fy - 6, 1, 6, '#7a5a2a'); });
       let x = q.x, y = fy, spr = k + '_walk', fr = Math.floor(s.t * 10) % 4;
       if (q.st === 'air') { x = q.from + (q.to - q.from) * q.air; y = fy - Math.sin(q.air * Math.PI) * (14 + 14 * q.qual); spr = k + '_jump'; fr = 0; }
       if (q.st === 'done') { x = q.to; spr = k + '_sit'; fr = 0; }
       sprC(ctx, spr, fr, x, y + 1, false);
+      if (q.st === 'done' && q.tumble) dazed(x, y - 16);
       panel(2, fy - 16, 40, 13, CHARS[k].col, '#1a1020'); txt(CHARS[k].nom, 22, fy - 14, { al: 'c', c: '#fff', sh: '#000' });
       if (q.st === 'done') txt(String(q.m).replace('.', ',') + ' m', Math.min(296, q.to - 10), fy - 30, { c: '#fff', o: '#1a1020' });
     });
   },
 };
 
+/* ---- funny reactions: words that pop up and float away ("+1", "Ai!", "Carbó!", "Ooh!") ---- */
+function pop(x, y, text, col, out) { if (!G.mj) return; (G.mj.pops = G.mj.pops || []).push({ x, y, text, col, out: out || '#1a1020', t: 0 }); if (G.mj.pops.length > 40) G.mj.pops.shift(); }
+function drawPops() {
+  const m = G.mj; if (!m || !m.pops) return;
+  m.pops.forEach(p => { p.t += G.dt; const k = Math.min(1, p.t * 6); const y = p.y - p.t * 18; txt(p.text, p.x, y, { al: 'c', c: p.col, o: p.out, sz: 8 }); if (k < 1) {} });
+  m.pops = m.pops.filter(p => p.t < 0.9);
+}
+function confettiMJ(x, y) { for (let i = 0; i < 24; i++) pop(x + rnd(-40, 40), y + rnd(-20, 20), '*', ['#ffd84a', '#ff7fb0', '#7ad8ff', '#8af07a'][i % 4]); }
+// little stars going round a dazed head
+function dazed(x, y) { for (let i = 0; i < 3; i++) { const a = G.time * 6 + i * 2.1; rect(x + Math.cos(a) * 6 - 0.5, y + Math.sin(a) * 2 - 0.5, 1.5, 1.5, '#ffe060'); } }
+
 /* ---- minigame screens: intro card, 3-2-1, play, results ---- */
 function drawMJ() {
   const m = G.mj; const MG = m.MG;
-  if (m.phase === 'joc' || m.phase === 'temps' || m.phase === 'compte') MG.draw(m.st);
-  else if (m.phase === 'intro' || m.phase === 'res') MG.draw(m.st);
+  MG.draw(m.st);
+  drawPops();
   drawSnow(G.dt);
+  if (m.prova && m.phase === 'joc') { panel(90, 150, 140, 18, '#2a6ac8', '#ffffff'); txt('RONDA DE PROVA: no compta!', 160, 154, { al: 'c', c: '#ffffff', sh: '#0a1a40' }); }
+  if (m.phase === 'intro2') { ctx.fillStyle = 'rgba(10,6,30,.55)'; ctx.fillRect(0, 0, W, H); txt('Ara de veritat!', 160, 70, { f: 'J', sz: 40, al: 'c', c: '#fff2a0|#e07818', o: '#1a1020', deep: '#5a1e3a' }); }
   if (m.phase === 'intro') {
     ctx.fillStyle = 'rgba(10,6,30,.6)'; ctx.fillRect(0, 0, W, H);
     panel(50, 28, 220, 120, '#f4ecd8', '#1a1020');
@@ -3391,7 +3879,7 @@ function drawMJ() {
     txt(MG.titol, 160, 31, { f: 'J', al: 'c', c: '#fff', o: '#1a1020' });
     icon(ctx, MG.icona, 160, 78, 3);
     txt(MG.instr[0], 160, 104, { al: 'c', c: '#3a2416' }); txt(MG.instr[1], 160, 114, { al: 'c', c: '#3a2416' });
-    if (m.id !== 'pou') txt('Guanyar fa avançar caselles!', 160, 130, { al: 'c', c: '#c8342c' });
+    txt(G.vistos && !G.vistos.has(m.id) && !MG.noProva ? 'Primer, una ronda de prova!' : 'Guanya estrelles!', 160, 130, { al: 'c', c: '#c8342c' });
   }
   if (m.phase === 'compte') {
     const n = 3 - Math.floor((G.time - m.t0) / 0.7);
@@ -3409,67 +3897,115 @@ function drawMJ() {
       if (!show) return;
       rect(68, y, 184, 26, CHARS[k].col);
       txt(['1r', '2n', '3r', '4t'][r.place[k]], 74, y + 3, { f: 'J', c: '#fff', o: '#1a1020' });
-      sprC(ctx, r.place[k] === 0 ? k + '_wave' : k + '_stand', Math.floor(G.time * 3) % 2, 112, y + 26, false);
+      const win = r.place[k] === 0, last = r.place[k] === r.ranked.length - 1 && r.ranked.length > 1 && !win;
+      const dance = win ? Math.abs(Math.sin(G.time * 8)) * 3 : 0;
+      sprC(ctx, win ? (dance > 1.5 ? k + '_jump' : k + '_wave') : last ? k + '_sit' : k + '_stand', Math.floor(G.time * 4) % 2, 112, y + 26 - dance, win && Math.floor(G.time * 2) % 2 === 1);
+      if (last && Math.floor(G.time * 1.5) % 2 === 0) txt('Ooh!', 100, y + 2, { al: 'c', c: '#fff', o: '#1a1020' });
+      if (win) { rect(108, y - 1 - dance, 9, 2, '#f4c430'); rect(108, y - 3 - dance, 2, 2, '#f4c430'); rect(111.5, y - 4 - dance, 2, 3, '#f4c430'); rect(115, y - 3 - dance, 2, 2, '#f4c430'); }
       txt(CHARS[k].nom, 128, y + 4, { c: '#fff', sh: '#000' }); txt(fmt(r.sc[k]), 128, y + 14, { c: '#fff6d0', sh: '#000' });
-      if (!r.practica) { txt('+' + r.premi[k], 212, y + 3, { f: 'J', al: 'r', c: '#fff6b0', o: '#1a1020' }); txt('casell.', 212, y + 17, { al: 'r', c: '#fff', sh: '#000' }); }
-      puntsTxt('+' + r.punts[k], 249, y + 3); if (!r.practica) txt('total ' + P[k].punts, 249, y + 14, { al: 'r', c: '#fff', sh: '#000' });
+      txt('+' + r.punts[k], 228, y + 3, { f: 'J', al: 'r', c: '#fff6b0', o: '#1a1020' }); icon(ctx, 'estrella', 238, y + 11, 1);
+      if (!r.practica) txt('total ' + P[k].punts, 249, y + 17, { al: 'r', c: '#fff', sh: '#000' });
     });
   }
 }
 
 /* ---------- FINAL: the podium ---------- */
 async function final() {
-  G.scene = 'final'; G.finalT0 = G.time; G.actiu = null; music(true); sfx.win();
-  const rank = ORDRE.slice().sort((a, b) => (P[b].pos - P[a].pos) || (P[b].punts - P[a].punts));
+  G.scene = 'final'; G.finalT0 = G.time; G.actiu = null; music(false); G.conf = []; G.boom = false;
+  const rank = JUG.slice().sort((a, b) => (P[b].punts - P[a].punts) || (P[b].pos - P[a].pos));
   G.rank = rank;
-  const meds = ['or', 'plata', 'bronze', 'xocolata'];
-  rank.forEach((k, i) => setScreen(k, 'final', { medalla: meds[i] }));
-  await wait(2500); G.finalReady = true;
+  const meds = JUG.length === 4 ? ['or', 'plata', 'bronze', 'xocolata'] : ['or', 'plata', 'bronze'];
+  rank.forEach((k, i) => setScreen(k, 'final', { medalla: meds[i] || 'xocolata', punts: P[k].punts }));
+  ORDRE.forEach(k => { if (!JUG.includes(k) && P[k].pid) setScreen(k, 'espera', { text: 'Mira la tele!' }); });
+  // the drumroll, the dice, the celebration
+  sfx.roll(2.4); await wait(1100);
+  await wait(1300); sfx.dice();
+  await wait(1700); G.boom = true; sfx.crash(); sfx.cheer(); confetti(160, 70, 120);
+  await wait(500); music(true);
+  await wait(4300); G.finalPodi = true; G.finalReady = true;
 }
+function confetti(x, y, n) { for (let i = 0; i < n; i++) { const a = rnd(0, Math.PI * 2), v = rnd(30, 120); G.conf.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, c: ['#ffd84a', '#ff7fb0', '#7ad8ff', '#8af07a', '#ffffff', '#e8403a'][i % 6], t: 0, s: Math.random() < 0.3 ? 1 : 0.5 }); } }
 // practice one minigame from the title (no board, no prizes), then back to the title
 async function practicar(id) {
   if (running) return; running = true; audioOn(); music(false);
-  const who = humans()[0] || 'ernest';
+  JUG = humans().length ? humans() : ORDRE.slice(); const who = JUG[0];
   try { await minijoc(id, who, true); } catch (e) { console.error(e); G.log.push(String(e && e.stack || e)); }
   running = false; G.scene = 'titol'; G.mj = null; music(true);
   ORDRE.forEach(k => { if (P[k].pid) lobbyScreen(k); });
 }
 function tornarAlTitol() {
-  running = false; G.scene = 'titol'; G.guanyador = null; music(true);
+  running = false; G.scene = 'titol'; G.guanyador = null; G.finalPodi = false; G.boom = false; music(true);
   ORDRE.forEach(k => { P[k].pos = 0; if (P[k].pid) lobbyScreen(k); });
 }
 function drawFinal() {
+  const t = G.time - G.finalT0, r = G.rank, w = r[0];
   ctx.drawImage(BG_NIT, 0, 0);
-  // fireworks
-  for (let i = 0; i < 3; i++) {
-    const t = (G.time * 0.7 + i * 0.37) % 1, x = 60 + i * 100, y = 40 + i * 8;
-    for (let a = 0; a < 12; a++) { const r = t * 30; ctx.fillStyle = ['#ffd84a', '#ff7fb0', '#7ad8ff'][i]; ctx.globalAlpha = 1 - t; ctx.fillRect(Math.round(x + Math.cos(a / 12 * Math.PI * 2) * r), Math.round(y + Math.sin(a / 12 * Math.PI * 2) * r), 2, 2); }
+  if (G.boom) for (let i = 0; i < 3; i++) {   // fireworks
+    const tt = (G.time * 0.7 + i * 0.37) % 1, x = 60 + i * 100, y = 40 + i * 8;
+    for (let a = 0; a < 14; a++) { const rr = tt * 32; ctx.globalAlpha = 1 - tt; rect(x + Math.cos(a / 14 * Math.PI * 2) * rr, y + Math.sin(a / 14 * Math.PI * 2) * rr, 1.5, 1.5, ['#ffd84a', '#ff7fb0', '#7ad8ff'][i]); }
   }
   ctx.globalAlpha = 1;
   drawSnow(G.dt);
-  const r = G.rank; const w = r[0];
-  txt('Ha guanyat ' + art(w) + '!', 160, 4, { f: 'J', al: 'c', c: '#ffd84a', o: '#1a1020' });
-  // podium: 2nd | 1st | 3rd, and the 4th next to it with the chocolate medal
-  const spots = [[150, 128, 30, '#f4c430'], [110, 140, 18, '#c8c8d8'], [190, 148, 10, '#c87a3a']];
-  const base = 166;
-  spots.forEach(([x, top, h, col], i) => { panel(x - 20, top, 40, base - top + 2, '#e8e0f4', '#1a1020'); txt(String(i + 1), x, top + 2, { f: 'J', al: 'c', c: col, o: '#1a1020' }); });
-  [0, 1, 2].forEach(i => {
-    const k = r[i]; const [x, top] = spots[i];
-    sprC(ctx, i === 0 ? k + (Math.floor(G.time * 2) % 2 ? '_jump' : '_wave') : k + '_wave', Math.floor(G.time * 2 + i) % 2, x, top, false);
-    medal(x + 6, top - 17, spots[i][3]);
-    txt(CHARS[k].nom, x, top - 48, { al: 'c', c: '#fff', o: '#1a1020' }); puntsTxt(String(P[k].punts), x, top - 39, 'c');
-  });
-  const k4 = r[3];
-  sprC(ctx, k4 + '_wave', Math.floor(G.time * 2) % 2, 250, 166, false); medal(256, 149, '#7a4a22');
-  txt(CHARS[k4].nom, 250, 120, { al: 'c', c: '#fff', o: '#1a1020' }); puntsTxt(String(P[k4].punts), 250, 129, 'c'); txt('xocolata!', 250, 169, { al: 'c', c: '#f4d0a0', o: '#3a1a0a' });
-  txt('Tothom té medalla!', 50, 60, { al: 'c', c: '#fff6b0', sh: '#000' });
-  if (G.finalReady) txt('Una altra? (al mòbil)', 50, 72, { al: 'c', c: '#d8d0ff', sh: '#000' });
+  if (!G.finalPodi) {
+    // the stage: a spotlight on the winner
+    for (let y = 0; y < 170; y += 2) { const hw = 10 + y * 0.18; ctx.globalAlpha = 0.10 + 0.08 * (y / 170); rect(160 - hw, y, hw * 2, 2, '#fff6c0'); ctx.globalAlpha = 0.08; rect(160 - hw * 0.6, y, hw * 1.2, 2, '#ffffff'); }
+    ctx.globalAlpha = 1;
+    disc(160, 168, 30, '#3a3060'); disc(160, 167, 28, '#5a4a88');
+    const others = r.slice(1); const pos = [[100, 0], [220, 0], [54, 1], [266, 1]];
+    others.forEach((k, i) => {
+      const [x] = pos[i]; const hop = G.boom ? Math.abs(Math.sin(G.time * 7 + i)) * 8 : 0;
+      sprC(ctx, G.boom ? (hop > 4 ? k + '_jump' : k + '_wave') : k + '_stand', Math.floor(G.time * 4) % 2, x, 168 - hop, x > 160, 1.4);
+      if (G.boom && Math.floor(G.time * 2 + i) % 3 === 0) txt(['Visca!', 'Bravo!', 'Iupi!', 'Oleee!'][i % 4], x, 108 - hop, { al: 'c', c: '#ffffff', o: CHARS[k].fosc });
+    });
+    // the winner throws the giant dice
+    const thr = t > 1.2 && t < 1.6;
+    const wh = G.boom ? Math.abs(Math.sin(G.time * 6)) * 10 : 0;
+    sprC(ctx, G.boom ? (wh > 5 ? w + '_jump' : w + '_wave') : (thr ? w + '_hit' : w + '_stand'), Math.floor(G.time * 4) % 2, 160, 168 - wh, false, 2);
+    if (t < 1.2) txt('I qui guanya...?', 160, 30, { f: 'J', al: 'c', c: '#ffffff', o: '#1a1020' });
+    if (t > 1.3) {
+      const u = clamp((t - 1.3) / 1.7, 0, 1); const dx = 160 + 20 * Math.sin(u * 3), dy = 110 - Math.sin(u * Math.PI) * 90 - (G.boom ? 40 : 0) + (u >= 1 && !G.boom ? 0 : 0);
+      const sz = 16 + u * 18; const x = dx - sz / 2, y = (G.boom ? 30 : dy - sz / 2);
+      panel(x, y, sz, sz, '#fbf6ea', '#3a2a1a');
+      if (G.boom) { icon(ctx, 'estrella', x + sz / 2, y + sz / 2, 2); }
+      else { const v = 1 + Math.floor(G.time * 16) % 6; for (let j = 0; j < v; j++) rect(x + sz * (0.2 + (j % 3) * 0.3) - 1.5, y + sz * (0.25 + Math.floor(j / 3) * 0.45) - 1.5, 3, 3, '#2a1a14'); }
+    }
+    if (G.boom) {
+      txt('Ha guanyat ' + art(w) + '!', 160, 72, { f: 'J', al: 'c', c: '#fff2a0|#e07818', o: '#2a1430', deep: '#5a1e3a' });
+      puntsTxt(P[w].punts + ' estrelles', 160, 94, 'c');
+    }
+  } else {
+    // the podium: 1st in the middle, 2nd left, 3rd right, the 4th beside it with the chocolate medal
+    txt('Ha guanyat ' + art(w) + '!', 160, 4, { f: 'J', al: 'c', c: '#fff2a0|#e07818', o: '#1a1020' });
+    const spots = [[150, 128, '#f4c430'], [110, 140, '#c8c8d8'], [190, 148, '#c87a3a']];
+    const base = 166;
+    spots.slice(0, Math.min(3, r.length)).forEach(([x, top, col], i) => { panel(x - 20, top, 40, base - top + 2, '#e8e0f4', '#1a1020'); txt(String(i + 1), x, top + 2, { f: 'J', al: 'c', c: col, o: '#1a1020' }); });
+    r.slice(0, 3).forEach((k, i) => {
+      const [x, top] = spots[i];
+      sprC(ctx, i === 0 ? k + (Math.floor(G.time * 2) % 2 ? '_jump' : '_wave') : k + '_wave', Math.floor(G.time * 2 + i) % 2, x, top, false);
+      medal(x + 6, top - 17, spots[i][2]);
+      txt(CHARS[k].nom, x, top - 48, { al: 'c', c: '#fff', o: '#1a1020' }); puntsTxt(String(P[k].punts), x, top - 39, 'c');
+    });
+    if (r[3]) {
+      const k4 = r[3];
+      sprC(ctx, k4 + '_wave', Math.floor(G.time * 2) % 2, 250, 166, false); medal(256, 149, '#7a4a22');
+      txt(CHARS[k4].nom, 250, 120, { al: 'c', c: '#fff', o: '#1a1020' }); puntsTxt(String(P[k4].punts), 250, 129, 'c'); txt('xocolata!', 250, 169, { al: 'c', c: '#f4d0a0', o: '#3a1a0a' });
+    }
+    txt('Tothom té medalla!', 50, 60, { al: 'c', c: '#fff6b0', sh: '#000' });
+    if (G.finalReady) txt('Una altra? (al mòbil)', 50, 72, { al: 'c', c: '#d8d0ff', sh: '#000' });
+  }
+  // confetti
+  G.conf.forEach(c => { c.t += G.dt; c.vy += 90 * G.dt; c.vx *= 1 - 0.6 * G.dt; c.x += c.vx * G.dt; c.y += c.vy * G.dt; if (c.y < H) rect(c.x, c.y, c.s * 2, c.s + (Math.floor(c.t * 10) % 2) * 0.5, c.c); });
+  G.conf = G.conf.filter(c => c.y < H + 4);
+  if (G.boom && Math.random() < G.dt * 2) confetti(rnd(40, 280), rnd(10, 50), 20);
 }
+// a filled quad without antialiasing, straight on the screen (the spotlight)
+function cfillNow(col, x0, y0, x1, y1, x2, y2, x3, y3) { cfill(ctx, col, t => { t.moveTo(x0, y0); t.lineTo(x1, y1); t.lineTo(x2, y2); t.lineTo(x3, y3); }); }
 function medal(x, y, col) { rect(x - 1, y - 4, 1, 4, '#e8403a'); rect(x + 1, y - 4, 1, 4, '#3a7ad8'); rect(x - 2, y, 5, 5, '#1a1020'); rect(x - 1, y + 1, 3, 3, col); }
 
 /* ---------- main loop ---------- */
 let lastT = performance.now();
 function frame(now) {
+  musicAuto();
   const real = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   const dt = real * VEL; G.dt = dt; G.time += dt;
   for (let i = waiters.length - 1; i >= 0; i--) if (G.time >= waiters[i].at) { const w = waiters.splice(i, 1)[0]; w.r(); }
@@ -3479,6 +4015,7 @@ function frame(now) {
   else if (G.scene === 'tauler') drawTauler();
   else if (G.scene === 'mj') drawMJ();
   else if (G.scene === 'final') drawFinal();
+  else if (G.scene === 'pou') drawPou();
   if (mute) txt('so apagat (M)', 316, 172, { al: 'r', c: 'rgba(255,255,255,.6)' });
   requestAnimationFrame(frame);
 }
@@ -3494,7 +4031,7 @@ addEventListener('keydown', e => {
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (G.scene === 'titol') comencar(); else if (G.scene === 'tauler') G.keyDau = true; else if (G.scene === 'final' && G.finalReady) tornarAlTitol(); }
   if (G.scene === 'titol' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) G.prIdx = ((G.prIdx || 0) + (e.key === 'ArrowRight' ? 1 : -1) + LLISTA.length) % LLISTA.length;
   if (G.scene === 'titol' && (e.key === 'j' || e.key === 'J')) practicar(LLISTA[G.prIdx || 0]);
-  if (e.key === 'm' || e.key === 'M') mute = !mute;
+  if (e.key === 'm' || e.key === 'M') setMute(!mute);
   if (e.key === 'p' || e.key === 'P') obrirMandoLocal();
   if (e.key === 'f' || e.key === 'F') { if (!document.fullscreenElement) document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); else document.exitFullscreen(); }
 });
@@ -3508,9 +4045,9 @@ function pr(k, id) { const q = P[k].bq; if (q[id] > 0) { q[id]--; return true; }
 function aj(k) { return P[k].nivell === 'adult' && isHuman(k) ? 0 : CHARS[k].ajuda; }
 function tiltOf(k) { return { x: P[k].tx || 0, y: P[k].ty || 0 }; }
 function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
-function chips(val) { ORDRE.forEach((k, i) => { panel(4 + i * 79, 3, 75, 13, CHARS[k].col, '#1a1020'); txt(CHARS[k].nom + ': ' + val(k), 41 + i * 79, 5, { al: 'c', c: '#fff', sh: '#000' }); }); }
+function chips(val) { JUG.forEach((k, i) => { const cx = colX(i, 79); panel(Math.round(cx - 37.5), 3, 75, 13, CHARS[k].col, '#1a1020'); txt(CHARS[k].nom + ': ' + val(k), cx, 5, { al: 'c', c: '#fff', sh: '#000' }); }); }
 function nameTag(k, x, y) { ctx.font = '8px T'; const w = Math.ceil(ctx.measureText(CHARS[k].nom).width) + 6; panel(Math.round(x - w / 2), y, w, 11, CHARS[k].col, '#1a1020'); txt(CHARS[k].nom, x, y + 1, { al: 'c', c: '#fff', sh: '#000' }); }
-function bgOnce(MG, key, fn) { MG._bg = MG._bg || {}; return MG._bg[key] || (MG._bg[key] = off(W, H, fn)); }
+function bgOnce(MG, key, fn) { MG._bg = MG._bg || {}; key += JUG.length; return MG._bg[key] || (MG._bg[key] = off(W, H, fn)); }
 function sprH(k) { return sprLH(k + '_stand'); }
 function seedR(n) { let s = n % 233280; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
 function fmtTemps(v) { return v >= 500 ? String(((1000 - v) / 10).toFixed(1)).replace('.', ',') + ' s' : 'no ha arribat'; }
@@ -3606,34 +4143,34 @@ MINIJOCS.sacs = {
   col: '#8a6a3a', emoji: '🛍️', curt: 'Sacs', icona: 'sacs',
   titol: 'Cursa de sacs', instr: ['Aixeca el mòbil de cop (o toca', 'SALTA) per fer saltar el sac!'], durada: 22, META_X: 290,
   mando: { mode: 'pad', text: 'Salta!', jolt: true, botons: [{ id: 'salt', label: 'SALTA!', color: 'blau' }] },
-  init() { const s = { t: 0, done: false, k: {} }; ORDRE.forEach(k => s.k[k] = { x: 22, air: 0, inAir: false, fin: null, rate: rnd(1.6, 2.2), cd: rnd(0.2, 0.6) }); return s; },
+  init() { const s = { t: 0, done: false, k: {} }; JUG.forEach(k => s.k[k] = { x: 22, air: 0, inAir: false, fin: null, rate: rnd(1.6, 2.2), cd: rnd(0.2, 0.6) }); return s; },
   update(s, dt) {
     s.t += dt; let all = true;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; if (q.fin != null) return; all = false;
       if (q.inAir) {
         q.air += dt / 0.4; P[k].bq.salt = 0;
-        if (q.air >= 1) { q.inAir = false; q.x = q.x1; sfx.step(); if (q.x >= this.META_X) { q.fin = s.t; sfx.win(); } }
+        if (q.air >= 1) { q.inAir = false; q.x = q.x1; sfx.step(); if (q.x >= this.META_X) { q.fin = s.t; sfx.win(); fx(k, 'win', 1); } }
         return;
       }
       let go = false;
       if (isHuman(k)) go = pr(k, 'salt'); else { q.cd -= dt; if (q.cd <= 0) { go = true; q.cd = rnd(0.8, 1.3) / q.rate; } }
-      if (go) { q.inAir = true; q.air = 0; q.x0 = q.x; q.x1 = q.x + 15 * (1 + 0.45 * aj(k)); sfx.tap(); }
+      if (go) { q.inAir = true; q.air = 0; q.x0 = q.x; q.x1 = q.x + 15 * (1 + 0.45 * aj(k)); sfx.tap(); if (Math.random() < 0.15) pop(q.x, laneY(JUG.indexOf(k), 80, 28) - 34, ['Hop!', 'Boing!', 'Iupi!'][Math.floor(Math.random() * 3)], '#ffffff', CHARS[k].fosc); }
     });
     if (all || s.t >= this.durada) s.done = true;
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => { const q = s.k[k]; o[k] = q.fin != null ? Math.round(1000 - q.fin * 10) : Math.round(q.x / 3); }); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => { const q = s.k[k]; o[k] = q.fin != null ? Math.round(1000 - q.fin * 10) : Math.round(q.x / 3); }); return o; },
   fmt: fmtTemps,
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
       parkBg(g, 52);
-      for (let i = 0; i < 4; i++) { g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, 60 + i * 28, W, 22); }
+      for (let i = 0; i < JUG.length; i++) { g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, laneY(i, 60, 28), W, 22); }
       for (let y = 56; y < 172; y += 4) { g.fillStyle = ((y / 4) % 2) ? '#fff' : '#1a1a1a'; g.fillRect(this.META_X + 6, y, 3, 4); g.fillStyle = ((y / 4) % 2) ? '#1a1a1a' : '#fff'; g.fillRect(this.META_X + 9, y, 3, 4); }
       g.fillStyle = '#f4f4f4'; g.fillRect(28, 56, 2, 116);
       g.txt('ARRIBADA', 248, 44, { c: '#1a3a6a', sh: '#ffffff' });
     }), 0, 0);
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const fy = 80 + i * 28;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const fy = laneY(i, 80, 28);
       let x = q.x, y = fy;
       if (q.inAir) { x = q.x0 + (q.x1 - q.x0) * q.air; y = fy - Math.sin(q.air * Math.PI) * 12; }
       ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(Math.round(x - 6), fy, 12, 2);
@@ -3653,65 +4190,15 @@ MINIJOCS.sacs = {
   },
 };
 
-/* ---- CURSA DE SANT SILVESTRE: left, right, left, right... ---- */
-MINIJOCS.silvestre = {
-  col: '#c8487a', emoji: '🏃', curt: 'Sant Silvestre', icona: 'silvestre',
-  titol: 'Cursa de Sant Silvestre', instr: ['Toca ESQUERRA i DRETA, un cop', 'cada un, ben de pressa!'], durada: 14, META_X: 296,
-  mando: { mode: 'pad', text: 'Corre!', botons: [{ id: 'e', label: 'ESQ.' }, { id: 'd', label: 'DRE.', color: 'blau' }] },
-  init() { const s = { t: 0, done: false, k: {} }; ORDRE.forEach(k => s.k[k] = { x: 20, last: null, fin: null, rate: rnd(4.6, 6.4), steps: 0, bucket: 3, wob: 0 }); return s; },
-  update(s, dt) {
-    s.t += dt; let all = true;
-    ORDRE.forEach(k => {
-      const q = s.k[k]; if (q.fin != null) return; all = false;
-      q.wob = Math.max(0, q.wob - dt); q.bucket = Math.min(3, q.bucket + dt * 14);
-      const step = () => { q.x += 3.3 * (1 + 0.25 * aj(k)); q.steps++; };
-      if (isHuman(k)) {
-        for (const id of ['e', 'd']) while (P[k].bq[id] > 0 && q.bucket >= 1) {
-          P[k].bq[id]--; q.bucket--;
-          if (id !== q.last || aj(k) >= 0.9) step(); else q.wob = 0.2;
-          q.last = id;
-        }
-      } else if (Math.random() < q.rate * dt) step();
-      if (q.x >= this.META_X) { q.fin = s.t; sfx.win(); }
-    });
-    if (all || s.t >= this.durada) s.done = true;
-  },
-  scores(s) { const o = {}; ORDRE.forEach(k => { const q = s.k[k]; o[k] = q.fin != null ? Math.round(1000 - q.fin * 10) : Math.round(q.x / 3); }); return o; },
-  fmt: fmtTemps,
-  draw(s) {
-    ctx.drawImage(bgOnce(this, 'bg', g => {
-      dgrad(g, 0, 0, W, 60, [[0, '#0e1236'], [1, '#3a2a6a']], 6);
-      skyline(g, 60, '#2a2450', 41);
-      for (let x = 0; x < W; x += 5) { const y = 14 + Math.round(Math.sin(x / 30) * 4); g.fillStyle = ['#ff4a4a', '#ffd84a', '#7ad8ff'][(x / 5) % 3]; g.fillRect(x, y, 2, 2); }
-      panot(g, 0, 56, W, 8, '#7a7488'); kerb(g, 62); for (let x = 110; x < 280; x += 70) lamp(g, x, 60, 40);
-      dgrad(g, 0, 66, W, 114, [[0, '#4a4a58'], [1, '#2e2e38']], 4); for (let i = 0; i < 300; i++) fr(g, Math.random() * W, 66 + Math.random() * 114, 1, 1, '#3e3e4a');
-      for (let i = 0; i < 5; i++) for (let x = 0; x < W; x += 16) { g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(x, 64 + i * 28, 8, 1); }
-      g.fillStyle = '#c8342c'; g.fillRect(this.META_X, 46, 3, 128); g.fillStyle = '#f4f4f4'; g.fillRect(this.META_X - 40, 46, 43, 9);
-      g.txt('ARRIBADA', this.META_X - 38, 47, { c: '#c8342c' });
-      g.txt('SANT SILVESTRE', 6, 48, { c: '#ffd84a', sh: '#1a1020' });
-    }), 0, 0);
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const fy = 88 + i * 28; const x = q.x;
-      const fr = q.fin != null ? 0 : q.steps % 4;
-      sprC(ctx, q.fin != null ? k + '_wave' : k + '_walk', q.fin != null ? Math.floor(G.time * 3) % 2 : fr, x + (q.wob > 0 ? Math.sin(G.time * 60) : 0), fy, false);
-      const h = sprH(k); const hx = Math.round(x - 4), hy = Math.round(fy - h - 1);   // a Santa hat
-      rect(hx, hy + 2, 9, 2, '#f4f4f4'); rect(hx + 1, hy, 6, 2, '#d8343a'); rect(hx + 3, hy - 2, 4, 2, '#d8343a'); rect(hx + 6, hy - 3, 2, 2, '#f4f4f4');
-      nameTag(k, 22, fy - 40 + 12);
-      if (q.fin != null) txt(fmtTemps(Math.round(1000 - q.fin * 10)), 280, fy - 20, { al: 'r', c: '#fff', o: '#1a1020' });
-    });
-    timeBar(s.t / this.durada);
-  },
-};
-
 /* ---- PATINATGE SOBRE GEL: tilt to skate and collect stars ---- */
 MINIJOCS.patinatge = {
   col: '#5ab0d8', emoji: '⛸️', curt: 'Patinatge', icona: 'patinatge',
-  titol: 'Patinatge sobre gel', instr: ['Inclina el mòbil per patinar', 'i agafa les estrelles!'], durada: 22,
+  titol: 'Patinatge sobre gel', instr: ['Inclina el mòbil: agafa estrelles. Si xoques', 'fort amb un cosí, li robes una estrella!'], durada: 22,
   R: { x0: 18, x1: 302, y0: 62, y1: 170 },
   mando: PAD_TILT('Patina!'),
   init() {
     const s = { t: 0, done: false, k: {}, stars: [] };
-    ORDRE.forEach((k, i) => s.k[k] = { x: 60 + i * 66, y: 150, vx: 0, vy: 0, n: 0, cx: 0, cy: 0, skill: rnd(0.6, 0.9), flip: false });
+    JUG.forEach((k, i) => s.k[k] = { x: colX(i, 66), y: 150, vx: 0, vy: 0, n: 0, cx: 0, cy: 0, skill: rnd(0.6, 0.9), flip: false });
     for (let i = 0; i < 5; i++) s.stars.push(this.newStar(s));
     return s;
   },
@@ -3719,7 +4206,7 @@ MINIJOCS.patinatge = {
   update(s, dt) {
     s.t += dt; if (s.t >= this.durada) { s.done = true; return; }
     const R = this.R;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; let ax, ay;
       if (isHuman(k)) { const t = tiltOf(k); ax = t.x * 160; ay = t.y * 160; }
       else {
@@ -3727,6 +4214,7 @@ MINIJOCS.patinatge = {
         const dx = st.x - q.x - q.vx * 0.5, dy = st.y - q.y - q.vy * 0.5, d = Math.hypot(dx, dy) || 1;
         q.cx = cpuSteer(q.cx, dx / d * q.skill, dt); q.cy = cpuSteer(q.cy, dy / d * q.skill, dt); ax = q.cx * 160; ay = q.cy * 160;
       }
+      q.daze = Math.max(0, (q.daze || 0) - dt); if (q.daze > 0) { ax *= 0.15; ay *= 0.15; }
       q.vx += ax * dt; q.vy += ay * dt; q.vx *= 1 - 0.7 * dt; q.vy *= 1 - 0.7 * dt;
       const sp = Math.hypot(q.vx, q.vy); if (sp > 95) { q.vx *= 95 / sp; q.vy *= 95 / sp; }
       q.x += q.vx * dt; q.y += q.vy * dt;
@@ -3735,17 +4223,26 @@ MINIJOCS.patinatge = {
       if (Math.abs(q.vx) > 4) q.flip = q.vx < 0;
     });
     // skaters bump softly
-    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) {
-      const a = s.k[ORDRE[i]], b = s.k[ORDRE[j]]; const d = dist(a.x, a.y, b.x, b.y);
-      if (d < 11 && d > 0.01) { const nx = (a.x - b.x) / d, ny = (a.y - b.y) / d, p = (11 - d) / 2; a.x += nx * p; a.y += ny * p; b.x -= nx * p; b.y -= ny * p; const t = a.vx; a.vx = b.vx * 0.8; b.vx = t * 0.8; const u = a.vy; a.vy = b.vy * 0.8; b.vy = u * 0.8; }
+    for (let i = 0; i < JUG.length; i++) for (let j = i + 1; j < JUG.length; j++) {
+      const a = s.k[JUG[i]], b = s.k[JUG[j]]; const d = dist(a.x, a.y, b.x, b.y);
+      if (d < 11 && d > 0.01) {
+        const ka = JUG[i], kb = JUG[j], sa = Math.hypot(a.vx, a.vy), sb = Math.hypot(b.vx, b.vy);
+        // a crash: the faster skater steals a star from the other, who is dazed for a moment
+        if (Math.abs(sa - sb) > 18 && s.t - (s.bump || 0) > 0.6) {
+          s.bump = s.t; const [win, wk, los, lk] = sa > sb ? [a, ka, b, kb] : [b, kb, a, ka];
+          if (los.n > 0) { los.n--; win.n++; pop(win.x, win.y - 30, 'Robada!', CHARS[wk].col); fx(wk, 'good', win.n); fx(lk, 'bad', los.n); }
+          los.daze = 0.8; pop(los.x, los.y - 22, 'Ai!', '#ffffff', CHARS[lk].fosc); sfx.ploof();
+        }
+        const nx = (a.x - b.x) / d, ny = (a.y - b.y) / d, p = (11 - d) / 2; a.x += nx * p; a.y += ny * p; b.x -= nx * p; b.y -= ny * p; const t = a.vx; a.vx = b.vx * 0.8; b.vx = t * 0.8; const u = a.vy; a.vy = b.vy * 0.8; b.vy = u * 0.8;
+      }
     }
     s.stars.forEach((st, i) => {
       st.t += dt;
-      const k = ORDRE.find(k => dist(s.k[k].x, s.k[k].y - 8, st.x, st.y) < 9 + 7 * aj(k));
-      if (k) { s.k[k].n++; sfx.pop(); s.stars[i] = this.newStar(s); }
+      const k = JUG.find(k => dist(s.k[k].x, s.k[k].y - 8, st.x, st.y) < 9 + 7 * aj(k));
+      if (k) { s.k[k].n++; sfx.pop(); fx(k, 'good', s.k[k].n); pop(st.x, st.y - 8, '+1', CHARS[k].col); s.stars[i] = this.newStar(s); }
     });
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
     const R = this.R;
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -3762,11 +4259,12 @@ MINIJOCS.patinatge = {
       g.fillStyle = 'rgba(200,52,44,.35)'; g.fillRect(160, R.y0, 1, R.y1 - R.y0);
     }), 0, 0);
     s.stars.forEach(st => { const tw = Math.sin(st.t * 6) > 0.7; icon(ctx, 'estrella', st.x, st.y, 1); if (tw) rect(st.x - 1, st.y - 7, 2, 2, '#fff'); });
-    ORDRE.slice().sort((a, b) => s.k[a].y - s.k[b].y).forEach(k => {
+    JUG.slice().sort((a, b) => s.k[a].y - s.k[b].y).forEach(k => {
       const q = s.k[k]; const sp = Math.hypot(q.vx, q.vy);
       ctx.fillStyle = 'rgba(40,60,90,.25)'; ctx.fillRect(Math.round(q.x - 6), Math.round(q.y), 12, 2);
       ring(q.x, q.y + 1, 7, CHARS[k].col);
-      sprC(ctx, sp > 12 ? k + '_walk' : k + '_stand', sp > 12 ? Math.floor(G.time * 6) % 4 : 0, q.x, q.y, q.flip);
+      sprC(ctx, q.daze > 0 ? k + '_sit' : sp > 12 ? k + '_walk' : k + '_stand', sp > 12 ? Math.floor(G.time * 6) % 4 : 0, q.x, q.y, q.flip);
+      if (q.daze > 0) dazed(q.x, q.y - sprH(k) + 6);
     });
     chips(k => s.k[k].n);
     timeBar(s.t / this.durada);
@@ -3784,14 +4282,14 @@ MINIJOCS.baixada = {
       s.objs.push({ y, dx: Math.round((r() - 0.5) * 56), tipus: r() < 0.55 ? 'arbre' : 'regal', c: COLS_REGAL[Math.floor(r() * 6)] });
       if (r() < 0.3) s.objs.push({ y: y + 12, dx: Math.round((r() - 0.5) * 56), tipus: 'arbre' });
     }
-    ORDRE.forEach((k, i) => s.k[k] = { sx: 40 + i * 80, n: 0, crash: 0, got: new Set(), hit: new Set(), cx: 0, skill: rnd(0.45, 0.85), err: 0, errT: 0 });
+    JUG.forEach((k, i) => s.k[k] = { sx: colX(i), n: 0, crash: 0, got: new Set(), hit: new Set(), cx: 0, skill: rnd(0.45, 0.85), err: 0, errT: 0 });
     return s;
   },
   update(s, dt) {
     s.t += dt; if (s.t >= this.durada) { s.done = true; return; }
     s.off += this.SPEED * dt;
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const cx = 40 + i * 80; q.crash = Math.max(0, q.crash - dt);
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const cx = colX(i); q.crash = Math.max(0, q.crash - dt);
       let want;
       if (isHuman(k)) want = cx + tiltOf(k).x * 32;
       else {
@@ -3806,21 +4304,21 @@ MINIJOCS.baixada = {
       q.sx += clamp(want - q.sx, -120 * dt, 120 * dt); q.sx = clamp(q.sx, cx - 34, cx + 34);
       s.objs.forEach(o => {
         const oy = o.y - s.off; if (Math.abs(oy - this.SY) > 5) return; const d = Math.abs(cx + o.dx - q.sx);
-        if (o.tipus === 'arbre' && d < 7 * (1 - 0.35 * aj(k)) && !q.hit.has(o) && q.crash <= 0) { q.hit.add(o); q.crash = 0.9; sfx.ploof(); }
-        if (o.tipus === 'regal' && d < 9 * (1 + 0.6 * aj(k)) && !q.got.has(o) && q.crash <= 0) { q.got.add(o); q.n++; sfx.pop(); }
+        if (o.tipus === 'arbre' && d < 7 * (1 - 0.35 * aj(k)) && !q.hit.has(o) && q.crash <= 0) { q.hit.add(o); q.crash = 0.9; sfx.ploof(); fx(k, 'bad', q.n); }
+        if (o.tipus === 'regal' && d < 9 * (1 + 0.6 * aj(k)) && !q.got.has(o) && q.crash <= 0) { q.got.add(o); q.n++; sfx.pop(); fx(k, 'good', q.n); pop(q.sx, this.SY - 30, '+1', CHARS[k].col); }
       });
     });
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
       dgrad(g, 0, 0, W, H, [[0, '#f4f6ff'], [1, '#d8def0']], 6);
-      for (let i = 1; i < 4; i++) for (let y = 0; y < H; y += 6) { g.fillStyle = '#b8c0d8'; g.fillRect(i * 80, y, 1, 3); }
     }), 0, 0);
     const off = s.off;
-    for (let y = -(off % 24); y < H; y += 24) for (let i = 0; i < 4; i++) rect(14 + i * 80 + ((y + off) % 48 > 24 ? 40 : 10), y, 8, 1, '#c8d0e8');
-    ORDRE.forEach((k, i) => {
-      const cx = 40 + i * 80; const q = s.k[k];
+    for (let i = 1; i < JUG.length; i++) for (let y = 0; y < H; y += 6) rect(colX(i) - 40, y, 0.5, 3, '#b8c0d8');   // the lanes between the sleds
+    for (let y = -(off % 24); y < H; y += 24) for (let i = 0; i < JUG.length; i++) rect(colX(i) - 26 + ((y + off) % 48 > 24 ? 30 : 0), y, 8, 1, '#c8d0e8');
+    JUG.forEach((k, i) => {
+      const cx = colX(i); const q = s.k[k];
       s.objs.forEach(o => {
         const oy = Math.round(o.y - off); if (oy < 10 || oy > H + 20) return; const ox = cx + o.dx;
         if (o.tipus === 'arbre') { icon(ctx, 'baixada', ox, oy - 4, 1); }
@@ -3833,85 +4331,79 @@ MINIJOCS.baixada = {
         rect(-9, 2, 18, 1, '#8a90a0'); rect(-10, 1, 1, 1, '#8a90a0'); rect(9, 1, 1, 1, '#8a90a0'); rect(-6, 1, 1, 1, '#6a6a7a'); rect(5, 1, 1, 1, '#6a6a7a');
       });
       sprC(ctx, q.crash > 0 ? k + '_sit' : k + '_sit', 0, sx + spin, sy - 1, false);
-      if (q.crash > 0) txt('Ai!', sx, sy - 34, { al: 'c', c: '#fff', o: '#1a1020' });
+      if (q.crash > 0) { txt('Ai!', sx, sy - 34, { al: 'c', c: '#fff', o: '#1a1020' }); dazed(sx, sy - 22); }
     });
     chips(k => s.k[k].n);
     timeBar(s.t / this.durada);
   },
 };
 
-/* ---- BOLES DE NEU: move by tilting, throw with the button (or a flick) at the snowmen ---- */
+/* ---- BATALLA DE BOLES DE NEU: run round the park by tilting, throw at the cousins (button or a flick) ---- */
 MINIJOCS.boles = {
   col: '#90a8d0', emoji: '☃️', curt: 'Boles de neu', icona: 'boles',
-  titol: 'Batalla de boles de neu', instr: ['Inclina el mòbil per apuntar', 'i llança als ninots de neu!'], durada: 22,
-  SLOTS: [34, 84, 134, 184, 234, 284], NY: 92,
-  mando: { mode: 'pad', tilt: true, flick: true, text: 'Apunta i llança!', botons: [{ id: 'a', label: 'LLANÇA!', color: 'blau' }] },
+  titol: 'Batalla de boles de neu', instr: ['Inclina el mòbil per córrer i llança', 'boles de neu als cosins!'], durada: 24,
+  A: { x0: 14, x1: 306, y0: 46, y1: 172 },
+  mando: { mode: 'pad', tilt: true, flick: true, text: 'Corre i llança!', botons: [{ id: 'a', label: 'LLANÇA!', color: 'blau' }] },
   init() {
-    const s = { t: 0, done: false, ninots: this.SLOTS.map(x => ({ x, up: 0, life: 0, hit: null, hat: null })), balls: [], spawn: 0.5, k: {} };
-    ORDRE.forEach((k, i) => s.k[k] = { x: 50 + i * 74, n: 0, cd: 0, cx: 0, think: 0 });
+    const s = { t: 0, done: false, balls: [], k: {} }; const sp = [[60, 70], [260, 160], [260, 70], [60, 160]];
+    JUG.forEach((k, i) => s.k[k] = { x: sp[i][0], y: sp[i][1], fx: i % 2 ? -1 : 1, fy: 0, n: 0, cd: 0, hit: 0, snow: 0, cx: 0, cy: 0, think: rnd(0, 1) });
     return s;
   },
   update(s, dt) {
     s.t += dt; if (s.t >= this.durada) { s.done = true; return; }
-    s.spawn -= dt;
-    if (s.spawn <= 0) { s.spawn = rnd(0.5, 0.9); const free = s.ninots.filter(n => n.life <= 0 && n.up <= 0); if (free.length && s.ninots.filter(n => n.life > 0).length < 3) { const n = free[Math.floor(Math.random() * free.length)]; n.life = rnd(1.6, 2.6); n.hit = null; } }
-    s.ninots.forEach(n => { if (n.life > 0) { n.life -= dt; n.up = Math.min(1, n.up + dt * 5); } else n.up = Math.max(0, n.up - dt * 5); if (n.hat) { n.hat.t += dt; } });
-    ORDRE.forEach(k => {
-      const q = s.k[k]; q.cd = Math.max(0, q.cd - dt);
-      let want, fire = false;
-      if (isHuman(k)) { want = 160 + tiltOf(k).x * 150; fire = pr(k, 'a'); }
+    const A = this.A;
+    JUG.forEach(k => {
+      const q = s.k[k]; q.cd = Math.max(0, q.cd - dt); q.hit = Math.max(0, q.hit - dt); q.snow = Math.max(0, q.snow - dt * 0.5);
+      let vx, vy, fire = false;
+      if (isHuman(k)) { const t = tiltOf(k); vx = t.x; vy = t.y; fire = pr(k, 'a'); }
       else {
-        q.think -= dt; const tgt = s.ninots.filter(n => n.life > 0.4 && !n.hit).sort((a, b) => Math.abs(a.x - q.x) - Math.abs(b.x - q.x))[0];
-        want = tgt ? tgt.x : q.x; if (tgt && Math.abs(tgt.x - q.x) < 5 && q.think <= 0) { fire = true; q.think = rnd(0.5, 1.0); }
+        const tgt = JUG.filter(o => o !== k).sort((a, b) => dist(q.x, q.y, s.k[a].x, s.k[a].y) - dist(q.x, q.y, s.k[b].x, s.k[b].y))[0];
+        const o = s.k[tgt]; const dx = o.x - q.x, dy = o.y - q.y, d = Math.hypot(dx, dy) || 1;
+        const want = d > 70 ? 1 : d < 40 ? -1 : 0; q.cx = cpuSteer(q.cx, dx / d * want, dt); q.cy = cpuSteer(q.cy, dy / d * want + Math.sin(s.t * 2 + q.think * 9) * 0.6, dt);
+        vx = q.cx; vy = q.cy; q.think -= dt; if (q.think <= 0 && d < 110) { fire = true; q.think = rnd(0.8, 1.6); q.fx = dx / d; q.fy = dy / d; }
       }
-      q.x += clamp(want - q.x, -170 * dt, 170 * dt); q.x = clamp(q.x, 10, 310);
-      if (fire && q.cd <= 0) { q.cd = 0.45; s.balls.push({ k, x: q.x, t: 0 }); sfx.tap(); }
+      const slow = q.hit > 0 ? 0.25 : 1, m = Math.hypot(vx, vy);
+      if (m > 0.15) { q.fx = vx / m; q.fy = vy / m; }
+      q.x = clamp(q.x + vx * 80 * slow * dt, A.x0, A.x1); q.y = clamp(q.y + vy * 80 * slow * dt, A.y0 + 14, A.y1); q.moving = m > 0.15;
+      if (fire && q.cd <= 0 && q.hit <= 0) { q.cd = 0.5; s.balls.push({ k, x: q.x + q.fx * 6, y: q.y - 10 + q.fy * 4, vx: q.fx * 150, vy: q.fy * 150, t: 0 }); sfx.tap(); }
     });
     s.balls.forEach(b => {
-      b.t += dt / 0.45;
-      if (b.t >= 1 && !b.done) {
-        b.done = true;
-        const n = s.ninots.find(n => n.life > 0 && !n.hit && n.up > 0.6 && Math.abs(n.x - b.x) < 8 + 6 * aj(b.k));
-        if (n) { n.hit = b.k; n.life = 0.25; n.hat = { t: 0, dir: b.x < n.x ? 1 : -1 }; s.k[b.k].n++; sfx.pop(); } else sfx.ploof();
-      }
+      b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+      if (b.dead) return;
+      if (b.t > 0.8 || b.x < 0 || b.x > W || b.y < A.y0 || b.y > H) { b.dead = true; return; }
+      JUG.forEach(o => {
+        if (o === b.k || b.dead) return; const q = s.k[o]; const r = 8 * (1 + 0.5 * aj(b.k)) * (1 - 0.3 * aj(o));
+        if (dist(b.x, b.y, q.x, q.y - 10) < r && q.hit <= 0) {
+          b.dead = true; q.hit = 1.0; q.snow = 1; s.k[b.k].n++; sfx.ploof();
+          pop(q.x, q.y - 30, ['Plof!', 'Ai!', 'Brrr!'][Math.floor(Math.random() * 3)], '#ffffff', CHARS[o].fosc); pop(s.k[b.k].x, s.k[b.k].y - 30, '+1', CHARS[b.k].col);
+          fx(b.k, 'good', s.k[b.k].n); fx(o, 'bad', s.k[o].n);
+        }
+      });
     });
-    s.balls = s.balls.filter(b => b.t < 1.3);
+    s.balls = s.balls.filter(b => !b.dead);
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
+    const A = this.A;
     ctx.drawImage(bgOnce(this, 'bg', g => {
-      dgrad(g, 0, 0, W, 60, [[0, '#9ab8e0'], [1, '#e0e8f4']], 6);
+      dgrad(g, 0, 0, W, 46, [[0, '#9ab8e0'], [1, '#e0e8f4']], 6);
       let r = seedR(5);
-      for (let x = -6; x < W; x += 22) { const h = 26 + Math.floor(r() * 12); cfill(g, '#2a5a3a', t => { t.moveTo(x, 64); t.lineTo(x + 9, 64 - h); t.lineTo(x + 18, 64); }); cfill(g, '#3a7a4a', t => { t.moveTo(x + 9, 64 - h); t.lineTo(x + 3, 64); t.lineTo(x + 9, 64); }); g.fillStyle = '#f4f6ff'; g.fillRect(x + 7, 64 - h + 4, 4, 2); }
-      dgrad(g, 0, 64, W, H - 64, [[0, '#e8ecf8'], [1, '#c8d0e8']], 5);
+      for (let x = -6; x < W; x += 22) { const h = 22 + Math.floor(r() * 12); cfill(g, '#2a5a3a', t => { t.moveTo(x, 50); t.lineTo(x + 9, 50 - h); t.lineTo(x + 18, 50); }); cfill(g, '#3a7a4a', t => { t.moveTo(x + 9, 50 - h); t.lineTo(x + 3, 50); t.lineTo(x + 9, 50); }); g.fillStyle = '#f4f6ff'; g.fillRect(x + 7, 50 - h + 4, 4, 2); }
+      dgrad(g, 0, 46, W, H - 46, [[0, '#e8ecf8'], [1, '#c8d0e8']], 5);
+      for (let i = 0; i < 120; i++) { g.fillStyle = r() < 0.5 ? '#ffffff' : '#b8c0d8'; g.fillRect(Math.floor(r() * W), 50 + Math.floor(r() * 130), 2, 1); }
+      // a snowman in the middle of the park and two benches
+      g.fillStyle = '#ffffff'; g.fillRect(156, 100, 9, 8); g.fillRect(157, 94, 7, 6); g.fillStyle = '#1a1a1a'; g.fillRect(156, 91, 9, 2); g.fillRect(158, 88, 5, 3); g.fillStyle = '#f08a20'; g.fillRect(160, 96, 3, 1);
+      [[40, 120], [250, 120]].forEach(([x, y]) => { g.fillStyle = '#6a4424'; g.fillRect(x, y, 30, 3); g.fillRect(x, y - 5, 30, 2); g.fillRect(x + 2, y + 3, 2, 4); g.fillRect(x + 26, y + 3, 2, 4); g.fillStyle = '#ffffff'; g.fillRect(x, y - 1, 30, 1); });
     }), 0, 0);
-    // snowmen behind the wall
-    s.ninots.forEach(n => {
-      if (n.up <= 0 && !n.hat) return;
-      const y = this.NY + 14 - n.up * 22;
-      if (n.up > 0) {
-        drawProp('ninot' + (n.hat ? 0 : 1), 18, 30, 9, 14, n.x, y, () => {
-          pdisc(0, 8, 7, '#c8d0e8'); pdisc(-1, 7, 6, '#ffffff'); pdisc(0, -2, 5, '#c8d0e8'); pdisc(-1, -3, 4, '#ffffff');
-          rect(-2, -4, 1, 1, '#1a1a1a'); rect(2, -4, 1, 1, '#1a1a1a'); rect(0, -2, 3, 1, '#f08a20'); rect(0, -1, 2, 1, '#c86a10');
-          rect(-3, 1, 7, 2, '#c8342c'); rect(2, 3, 2, 3, '#c8342c');                               // a scarf
-          rect(0, 5, 1, 1, '#1a1a1a'); rect(0, 8, 1, 1, '#1a1a1a'); rect(0, 11, 1, 1, '#1a1a1a');
-          rect(-8, 5, 3, 1, '#6a4424'); rect(-9, 4, 1, 1, '#6a4424'); rect(6, 5, 3, 1, '#6a4424'); rect(9, 4, 1, 1, '#6a4424');   // twig arms
-          if (!n.hat) { rect(-4, -7, 9, 2, '#1a1a1a'); rect(-3, -12, 7, 5, '#1a1a1a'); rect(-3, -9, 7, 1, '#c8342c'); rect(-3, -12, 7, 1, '#3a3a4a'); }
-        });
-        if (n.hit) txt('+1', n.x, y - 24, { al: 'c', c: CHARS[n.hit].col, o: '#1a1020' });
-      }
-      if (n.hat && n.hat.t < 1) { const hx = n.x + n.hat.dir * n.hat.t * 30, hy = this.NY - 22 - Math.sin(n.hat.t * Math.PI) * 20; rect(hx - 4, hy + 5, 9, 2, '#1a1a1a'); rect(hx - 3, hy, 7, 5, '#1a1a1a'); }
-    });
-    // the snow wall
-    rect(0, this.NY + 6, W, 18, '#f4f6ff'); for (let x = 0; x < W; x += 14) { rect(x + 1, this.NY + 4, 12, 3, '#ffffff'); rect(x, this.NY + 14, 1, 10, '#c8d0e8'); }
-    rect(0, this.NY + 23, W, 1, '#a8b0c8');
-    // the balls in flight
-    s.balls.forEach(b => { if (b.t > 1) return; const y = 160 - (160 - this.NY) * b.t - Math.sin(b.t * Math.PI) * 14; disc(b.x, y, 2 + (1 - b.t), '#ffffff'); ring(b.x, y, 2 + (1 - b.t), CHARS[b.k].col); });
-    ORDRE.forEach(k => {
+    JUG.slice().sort((a, b) => s.k[a].y - s.k[b].y).forEach(k => {
       const q = s.k[k];
-      rect(q.x, this.NY + 26, 1, 4, CHARS[k].col); rect(q.x - 2, this.NY + 28, 5, 1, CHARS[k].col);
-      sprC(ctx, q.cd > 0.3 ? k + '_hit' : k + '_stand', 0, q.x, 174, false);
+      ctx.fillStyle = 'rgba(60,70,110,.25)'; rect(q.x - 6, q.y - 1, 12, 2, 'rgba(60,70,110,.3)');
+      ring(q.x, q.y, 6, CHARS[k].col);
+      sprC(ctx, q.hit > 0 ? k + '_sit' : q.cd > 0.35 ? k + '_hit' : q.moving ? k + '_walk' : k + '_stand', Math.floor(G.time * 8) % 4, q.x, q.y, q.fx < 0);
+      if (q.snow > 0.05) { const h = sprH(k); ctx.globalAlpha = Math.min(1, q.snow * 1.5); rect(q.x - 4, q.y - h + 1, 8, 4, '#ffffff'); rect(q.x - 3, q.y - h * 0.6, 6, 3, '#ffffff'); rect(q.x + 2, q.y - h + 4, 2, 2, '#e0e8ff'); ctx.globalAlpha = 1; }
+      if (q.hit > 0) dazed(q.x, q.y - sprH(k) + 4);
     });
+    s.balls.forEach(b => { disc(b.x, b.y, 2, '#ffffff'); ring(b.x, b.y, 2.5, CHARS[b.k].col); });
     chips(k => s.k[k].n);
     timeBar(s.t / this.durada);
   },
@@ -3922,36 +4414,36 @@ MINIJOCS.boles = {
 /* ---- ELS CANELONS DE SANT ESTEVE: in turns, keep the tray level by tilting; the others send the cat ---- */
 MINIJOCS.canelons = {
   col: '#e07a3a', emoji: '🍽️', curt: 'Canelons', icona: 'canelons',
-  titol: 'Els canelons de Sant Esteve', instr: ['Per torns: porta la safata a taula', 'inclinant el mòbil. Que no caiguin!'], X0: 40, X1: 262, VEL: 22,
+  titol: 'Els canelons de Sant Esteve', instr: ['Per torns: porta la safata a taula', 'inclinant el mòbil. Que no caiguin!'], X0: 60, X1: 262, VEL: 30, noProva: true,
   mando(k, s) {
     if (s.phase !== 'walk') return { mode: 'espera', text: 'Mira la tele!' };
-    const act = ORDRE[s.turn];
+    const act = JUG[s.turn];
     if (k === act) return { mode: 'pad', tilt: true, text: 'Mantén la safata plana!' };
     return { mode: 'pad', text: s.cats[k] < 2 ? 'Envia el gat! (' + (2 - s.cats[k]) + ')' : 'Ja no queden gats', botons: s.cats[k] < 2 ? [{ id: 'miau', label: 'MIAU!', color: 'verd' }] : [] };
   },
   init() {
     const s = { t: 0, done: false, turn: 0, phase: 'walk', tt: 0, cats: {}, gat: null, k: {}, fallen: [] };
-    ORDRE.forEach(k => { s.cats[k] = 0; s.k[k] = { n: null }; });
+    JUG.forEach(k => { s.cats[k] = 0; s.k[k] = { n: null }; });
     this.startTurn(s); return s;
   },
-  startTurn(s) { Object.assign(s, { x: this.X0, w: 0, a: 0, over: 0, n: 6, c: 0, tt: 0, phase: 'walk', ph: rnd(0, 6) }); s.gat = null; ORDRE.forEach(k => P[k].bq = {}); },
+  startTurn(s) { Object.assign(s, { x: this.X0, w: 0, a: 0, over: 0, n: 5, c: 0, tt: 0, phase: 'walk', ph: rnd(0, 6) }); s.gat = null; JUG.forEach(k => P[k].bq = {}); },
   update(s, dt) {
     s.t += dt; s.fallen.forEach(f => { f.t += dt; });
     if (s.phase === 'switch') {
       s.tt -= dt;
-      if (s.tt <= 0) { s.turn++; if (s.turn >= ORDRE.length) { s.done = true; return; } this.startTurn(s); refreshMando(s); }
+      if (s.tt <= 0) { s.turn++; if (s.turn >= JUG.length) { s.done = true; return; } this.startTurn(s); refreshMando(s); }
       return;
     }
-    const k = ORDRE[s.turn]; const help = 1 / (1 + aj(k));
+    const k = JUG[s.turn]; const help = 1 / (1 + aj(k));
     s.tt += dt; s.x += this.VEL * dt;
     // the wobble: slow waves plus the cat
     const d = (Math.sin(s.tt * 1.6 + s.ph) * 0.55 + Math.sin(s.tt * 2.7 + s.ph * 2) * 0.35) * help;
     s.w += d * dt * 1.4; s.w *= 1 - 0.25 * dt;
     // the others send the cat (two each)
-    ORDRE.forEach(o => {
+    JUG.forEach(o => {
       if (o === k) return;
       const want = isHuman(o) ? pr(o, 'miau') : (Math.random() < 0.12 * dt);
-      if (want && s.cats[o] < 2 && !s.gat && s.x < this.X1 - 50) { s.cats[o]++; s.gat = { x: 330, from: o, kicked: false }; sfx.oca(); refreshMando(s); }
+      if (want && s.cats[o] < 2 && !s.gat && s.x < this.X1 - 40) { s.cats[o]++; s.gat = { x: 330, from: o, kicked: false }; sfx.oca(); refreshMando(s); }
     });
     if (s.gat) {
       s.gat.x -= 130 * dt;
@@ -3963,10 +4455,10 @@ MINIJOCS.canelons = {
     if (isHuman(k)) c = tiltOf(k).x; else s.c = cpuSteer(s.c, clamp(-s.w / 0.75, -1, 1) * 0.92, dt * 1.6), c = s.c;
     s.c = c; s.a = clamp(s.w + c * 0.75, -1, 1);
     if (Math.abs(s.a) > 0.36) s.over += dt; else s.over = Math.max(0, s.over - dt * 0.7);
-    if (s.over > 0.5 * (1 + aj(k)) && s.n > 0) { s.n--; s.over = 0; s.w *= 0.5; s.fallen.push({ x: s.x + 8 * Math.sign(s.a), t: 0, dir: Math.sign(s.a) }); sfx.ploof(); }
-    if (s.x >= this.X1 || s.n === 0) { s.k[k].n = s.n; s.phase = 'switch'; s.tt = 2.0; if (s.n) sfx.win(); refreshMando(s); }
+    if (s.over > 0.5 * (1 + aj(k)) && s.n > 0) { s.n--; s.over = 0; s.w *= 0.5; s.fallen.push({ x: s.x + 8 * Math.sign(s.a), t: 0, dir: Math.sign(s.a) }); sfx.ploof(); pop(s.x, 100, ['Patapam!', 'Uiii!', 'Oh, no!'][s.n % 3], '#ffffff', '#c8342c'); fx(k, 'bad', s.n); }
+    if (s.x >= this.X1 || s.n === 0) { s.k[k].n = s.n; s.phase = 'switch'; s.tt = 1.8; if (s.n) { sfx.win(); fx(k, 'win', s.n); } refreshMando(s); }
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n || 0); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n || 0); return o; },
   fmt: v => v + ' canelons',
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -3986,8 +4478,8 @@ MINIJOCS.canelons = {
       planks(g, 130, 50, '#9a6a3a');
     }), 0, 0);
     s.fallen.forEach(f => { const y = Math.min(158, 112 + f.t * f.t * 200); const x = f.x + f.dir * Math.min(1, f.t * 2) * 10; rect(x - 3, y, 7, 3, '#f0e0b0'); rect(x - 2, y - 1, 5, 1, '#d8443a'); });
-    if (s.turn < ORDRE.length) {
-      const k = ORDRE[s.turn]; const fy = 160, x = s.x;
+    if (s.turn < JUG.length) {
+      const k = JUG[s.turn]; const fy = 160, x = s.x;
       const walking = s.phase === 'walk';
       sprC(ctx, walking ? k + '_walk' : k + '_wave', walking ? Math.floor(s.tt * 6) % 4 : Math.floor(G.time * 3) % 2, x, fy, false);
       // the tray, tilted
@@ -4013,10 +4505,10 @@ MINIJOCS.pilota = {
   START: [10, 12], POT: [12, 106],
   WP: [[62, 13], [62, 47], [10, 47], [10, 77], [62, 77], [62, 104], [12, 106]],
   mando: PAD_TILT('Porta la pilota a l\'olla!'),
-  init() { const s = { t: 0, done: false, k: {} }; ORDRE.forEach(k => s.k[k] = { x: this.START[0], y: this.START[1], vx: 0, vy: 0, fall: 0, fin: null, wp: 0, cx: 0, cy: 0, falls: 0 }); return s; },
+  init() { const s = { t: 0, done: false, k: {} }; JUG.forEach(k => s.k[k] = { x: this.START[0], y: this.START[1], vx: 0, vy: 0, fall: 0, fin: null, wp: 0, cx: 0, cy: 0, falls: 0 }); return s; },
   update(s, dt) {
     s.t += dt; let all = true;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; if (q.fin != null) return; all = false;
       if (q.fall > 0) { q.fall -= dt; if (q.fall <= 0) { q.x = this.START[0]; q.y = this.START[1]; q.vx = q.vy = 0; q.wp = 0; } return; }
       let tx, ty;
@@ -4031,8 +4523,9 @@ MINIJOCS.pilota = {
       const sp = Math.hypot(q.vx, q.vy); if (sp > 70) { q.vx *= 70 / sp; q.vy *= 70 / sp; }
       this.move(q, q.vx * dt, 0); this.move(q, 0, q.vy * dt);
       const hr = 4.5 * (1 - 0.35 * aj(k));
-      if (this.HOLES.some(h => dist(q.x, q.y, h[0], h[1]) < hr)) { q.fall = 0.6; q.falls++; sfx.ploof(); }
-      if (dist(q.x, q.y, this.POT[0], this.POT[1]) < 7 * (1 + 0.3 * aj(k))) { q.fin = s.t; sfx.win(); }
+      const bx = colX(JUG.indexOf(k), 79) - 36 + q.x;
+      if (this.HOLES.some(h => dist(q.x, q.y, h[0], h[1]) < hr)) { q.fall = 0.6; q.falls++; sfx.ploof(); pop(bx, this.BY + q.y - 6, 'Ai!', '#ffffff', CHARS[k].fosc); fx(k, 'bad', 0); }
+      if (dist(q.x, q.y, this.POT[0], this.POT[1]) < 7 * (1 + 0.3 * aj(k))) { q.fin = s.t; sfx.win(); fx(k, 'win', 1); pop(bx, this.BY + q.y - 10, 'Xup!', '#fff2a0', CHARS[k].fosc); }
     });
     if (all || s.t >= this.durada) s.done = true;
   },
@@ -4046,14 +4539,14 @@ MINIJOCS.pilota = {
       }
     }
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => { const q = s.k[k]; o[k] = q.fin != null ? Math.round(1000 - q.fin * 10) : q.wp * 10 + (q.fall > 0 ? 0 : 1); }); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => { const q = s.k[k]; o[k] = q.fin != null ? Math.round(1000 - q.fin * 10) : q.wp * 10 + (q.fall > 0 ? 0 : 1); }); return o; },
   fmt: v => v >= 500 ? fmtTemps(v) : 'no ha arribat',
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
       for (let y = 0; y < H; y += 10) for (let x = 0; x < W; x += 10) { g.fillStyle = ((x + y) / 10) % 2 ? '#e8eef4' : '#c8d8e8'; g.fillRect(x, y, 10, 10); }
     }), 0, 0);
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const bx = 6 + i * 79, by = this.BY;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const bx = Math.round(colX(i, 79) - 36), by = this.BY;
       panel(bx - 3, by - 3, this.BW + 6, this.BH + 6, '#e8d4a0', CHARS[k].fosc);
       dgrad(ctx, bx, by, this.BW, this.BH, [[0, '#f0dca8'], [1, '#d8bc80']], 3);
       this.WALLS.forEach(([x, y, w, h]) => { rect(bx + x, by + y, w, h, '#6a4424'); rect(bx + x, by + y, w, 1, '#8a5a30'); });
@@ -4078,12 +4571,12 @@ MINIJOCS.castell = {
   col: '#b8343a', emoji: '🏰', curt: 'Castell', icona: 'castell',
   titol: 'Fem castell!', instr: ['Toca el botó quan el casteller', 'estigui just a sobre del castell!'], durada: 26, LH: 11, GROUND: 160, MAX: 10,
   mando: { mode: 'pad', text: 'Ara!', botons: [{ id: 'a', label: 'AMUNT!', color: 'verd' }] },
-  init() { const s = { t: 0, done: false, k: {} }; ORDRE.forEach((k, i) => s.k[k] = { lv: [], ph: rnd(0, 6), drop: null, wait: 0.4, fell: [], fin: null, tol: rnd(3, 9), think: 0 }); return s; },
+  init() { const s = { t: 0, done: false, k: {} }; JUG.forEach((k, i) => s.k[k] = { lv: [], ph: rnd(0, 6), drop: null, wait: 0.4, fell: [], fin: null, tol: rnd(3, 9), think: 0 }); return s; },
   topX(q, cx) { return q.lv.length ? q.lv[q.lv.length - 1] : cx; },
   update(s, dt) {
     s.t += dt; let all = true;
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const cx = 40 + i * 80; q.fell.forEach(f => f.t += dt);
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const cx = colX(i); q.fell.forEach(f => f.t += dt);
       if (q.fin != null) return; all = false;
       q.ph += dt * 2.3 * (1 - 0.35 * aj(k)) * (1 + q.lv.length * 0.05);
       const sx = cx + Math.sin(q.ph) * 28;
@@ -4091,8 +4584,8 @@ MINIJOCS.castell = {
         q.drop.t += dt / 0.25;
         if (q.drop.t >= 1) {
           const off = q.drop.x - this.topX(q, cx);
-          if (Math.abs(off) <= 6 * (1 + 0.8 * aj(k)) || !q.lv.length && Math.abs(off) < 20) { q.lv.push(q.drop.x); sfx.land(); if (q.lv.length >= this.MAX) { q.fin = s.t; sfx.win(); } }
-          else { q.fell.push({ x: q.drop.x, y: this.GROUND - q.lv.length * this.LH - 10, t: 0, dir: Math.sign(off) }); sfx.ploof(); }
+          if (Math.abs(off) <= 6 * (1 + 0.8 * aj(k)) || !q.lv.length && Math.abs(off) < 20) { q.lv.push(q.drop.x); sfx.land(); fx(k, 'good', q.lv.length); if (q.lv.length >= this.MAX) { q.fin = s.t; sfx.win(); fx(k, 'win', q.lv.length); } }
+          else { q.fell.push({ x: q.drop.x, y: this.GROUND - q.lv.length * this.LH - 10, t: 0, dir: Math.sign(off) }); sfx.ploof(); pop(q.drop.x, this.GROUND - q.lv.length * this.LH - 24, 'Uiii!', '#ffffff', CHARS[k].fosc); fx(k, 'bad', q.lv.length); }
           q.drop = null; q.wait = 0.35;
         }
         return;
@@ -4105,7 +4598,7 @@ MINIJOCS.castell = {
     });
     if (all || s.t >= this.durada) s.done = true;
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => { const q = s.k[k]; o[k] = q.lv.length + (q.fin != null ? (this.durada - q.fin) / 100 : 0); }); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => { const q = s.k[k]; o[k] = q.lv.length + (q.fin != null ? (this.durada - q.fin) / 100 : 0); }); return o; },
   fmt: v => Math.floor(v) + ' pisos',
   casteller(x, y, shirt, top) {
     drawProp('cast' + shirt + (top ? 1 : 0), 14, 22, 7, 10, x, y, () => {
@@ -4127,8 +4620,8 @@ MINIJOCS.castell = {
       panot(g, 0, 130, W, 50, '#a89878');
       for (let x = 0; x < W; x += 3) { g.fillStyle = ['#3a2a1a', '#6a4a2a', '#2a2a3a', '#8a5a3a'][x % 4]; g.fillRect(x, 126 + (x * 7) % 5, 3, 4); }
     }), 0, 0);
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const cx = 40 + i * 80;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const cx = colX(i);
       // the pinya at the base, and the mat
       for (let j = -3; j <= 3; j++) { rect(cx + j * 4 - 2, this.GROUND + 2, 4, 6, CHARS[k].fosc); rect(cx + j * 4 - 1, this.GROUND - 1, 3, 3, '#f0c8a0'); }
       rect(cx - 36, 172, 72, 4, '#3a6ac8');
@@ -4157,7 +4650,7 @@ MINIJOCS.regals = {
   init() {
     const sp = this.SPOTS.slice().sort(() => Math.random() - 0.5).slice(0, 9);
     const s = { t: 0, done: false, regals: sp.map(([x, y], i) => ({ x, y, c: COLS_REGAL[i % 6], by: null })), k: {}, glint: 0 };
-    ORDRE.forEach((k, i) => s.k[k] = { x: 50 + i * 74, y: 100, n: 0, tgt: null, wait: 0, wx: rnd(-1, 1), wy: rnd(-1, 1), miss: 0 });
+    JUG.forEach((k, i) => s.k[k] = { x: colX(i, 74), y: 100, n: 0, tgt: null, wait: 0, wx: rnd(-1, 1), wy: rnd(-1, 1), miss: 0 });
     return s;
   },
   R(k) { return 16 * (1 + 0.5 * aj(k)); },
@@ -4165,7 +4658,7 @@ MINIJOCS.regals = {
     s.t += dt; s.glint += dt;
     const left = s.regals.filter(r => !r.by);
     if (!left.length || s.t >= this.durada) { s.done = true; return; }
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; q.miss = Math.max(0, q.miss - dt); let vx, vy, pick = false;
       if (isHuman(k)) { const t = tiltOf(k); vx = t.x * 120; vy = t.y * 120; pick = pr(k, 'a'); }
       else {
@@ -4177,11 +4670,11 @@ MINIJOCS.regals = {
       q.x = clamp(q.x + vx * dt, 8, 312); q.y = clamp(q.y + vy * dt, 24, 172);
       if (pick) {
         const r = left.filter(r => !r.by).sort((a, b) => dist(q.x, q.y, a.x, a.y) - dist(q.x, q.y, b.x, b.y))[0];
-        if (r && dist(q.x, q.y, r.x, r.y) < this.R(k) * 0.8) { r.by = k; q.n++; sfx.pop(); } else { q.miss = 0.4; }
+        if (r && dist(q.x, q.y, r.x, r.y) < this.R(k) * 0.8) { r.by = k; q.n++; sfx.pop(); fx(k, 'good', q.n); pop(r.x, r.y - 10, '+1', CHARS[k].col); } else { q.miss = 0.4; }
       }
     });
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   room(g) {
     dgrad(g, 0, 0, W, 120, [[0, '#a87a5a'], [1, '#c89a6a']], 5);
     for (let x = 0; x < W; x += 20) { g.fillStyle = 'rgba(80,40,20,.12)'; g.fillRect(x, 0, 10, 120); }
@@ -4204,7 +4697,7 @@ MINIJOCS.regals = {
     // a little glint now and then, to help the little ones
     const left = s.regals.filter(r => !r.by);
     if (left.length && s.glint % 3 < 0.25) { const r = left[Math.floor(s.glint / 3) % left.length]; rect(r.x, r.y - 6, 1, 3, '#fff6b0'); rect(r.x - 1, r.y - 5, 3, 1, '#fff6b0'); }
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; const R = this.R(k);
       lens(q.x, q.y, R, g => { g.drawImage(bright, 0, 0); const keep = ctx; ctx = g; left.forEach(r => present(r.x - 4, r.y - 4, r.c, 8)); ctx = keep; });
       ring(q.x, q.y, R, CHARS[k].col, 2);
@@ -4222,13 +4715,13 @@ MINIJOCS.caganer = {
   col: '#8a4a2a', emoji: '🔍', curt: 'Caganer', icona: 'caganer',
   titol: 'Troba el caganer', instr: ['Mou la lupa inclinant el mòbil.', 'Toca AQUÍ quan el trobis!'], RONDES: 3, MAXT: 22,
   mando: { mode: 'pad', tilt: true, text: 'On és el caganer?', botons: [{ id: 'a', label: 'AQUÍ!', color: 'verd' }] },
-  init() { const s = { t: 0, done: false, ronda: 0, k: {} }; ORDRE.forEach((k, i) => s.k[k] = { x: 60 + i * 66, y: 120, n: 0, insight: 0, wx: 0, wy: 0, miss: 0 }); this.newRound(s); return s; },
+  init() { const s = { t: 0, done: false, ronda: 0, k: {} }; JUG.forEach((k, i) => s.k[k] = { x: colX(i, 66), y: 120, n: 0, insight: 0, wx: 0, wy: 0, miss: 0 }); this.newRound(s); return s; },
   newRound(s) {
     s.ronda++; s.rt = 0; s.win = null; s.pause = 0; const seed = Math.floor(Math.random() * 99999);
     const r = seedR(seed);
     s.cag = { x: Math.round(24 + r() * 272), y: Math.round(96 + r() * 70) };
     s.scene = off(W, H, g => this.paintScene(g, r, s.cag));
-    ORDRE.forEach(k => { s.k[k].insight = rnd(6, 14); P[k].bq = {}; });
+    JUG.forEach(k => { s.k[k].insight = rnd(6, 14); P[k].bq = {}; });
   },
   paintScene(g, r, cag) {
     dgrad(g, 0, 0, W, 94, [[0, '#0e1236'], [0.7, '#2a2a6a'], [1, '#4a3a7a']], 8);
@@ -4271,7 +4764,7 @@ MINIJOCS.caganer = {
     s.t += dt;
     if (s.pause > 0) { s.pause -= dt; if (s.pause <= 0) { if (s.ronda >= this.RONDES) s.done = true; else this.newRound(s); } return; }
     s.rt += dt;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; q.miss = Math.max(0, q.miss - dt); let vx, vy, pick = false;
       if (isHuman(k)) { const t = tiltOf(k); vx = t.x * 110; vy = t.y * 110; pick = pr(k, 'a'); }
       else {
@@ -4281,23 +4774,27 @@ MINIJOCS.caganer = {
       }
       q.x = clamp(q.x + vx * dt, 8, 312); q.y = clamp(q.y + vy * dt, 30, 172);
       if (pick) {
-        if (dist(q.x, q.y, s.cag.x, s.cag.y) < 7 * (1 + 0.6 * aj(k))) { s.win = k; q.n++; s.pause = 2.2; sfx.win(); }
+        if (dist(q.x, q.y, s.cag.x, s.cag.y) < 7 * (1 + 0.6 * aj(k))) { s.win = k; q.n++; s.pause = 2.2; sfx.win(); fx(k, 'win', q.n); }
         else q.miss = 0.5;
       }
     });
     if (s.rt > this.MAXT && !s.win) { s.win = 'ningu'; s.pause = 2.2; }
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
     ctx.drawImage(s.scene, 0, 0);
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; const R = 11 * (1 + 0.4 * aj(k));
       lens(q.x, q.y, R, g => g.drawImage(s.scene, -q.x, -q.y, W * 2, H * 2));   // magnified x2
       ring(q.x, q.y, R, CHARS[k].col, 2); rect(q.x + R * 0.7, q.y + R * 0.7, 2, 6, CHARS[k].fosc); rect(q.x + R * 0.7 + 2, q.y + R * 0.7 + 4, 2, 4, CHARS[k].fosc);
       if (q.miss > 0) txt('No!', q.x, q.y - R - 10, { al: 'c', c: '#fff', o: CHARS[k].fosc });
+      if (!s.win && aj(k) >= 0.6 && s.rt > 5 && dist(q.x, q.y, s.cag.x, s.cag.y) > R) {   // a hint arrow for the little ones
+        const a = Math.atan2(s.cag.y - q.y, s.cag.x - q.x), bb = Math.sin(G.time * 8) * 1.5;
+        for (let j = 0; j < 4; j++) rect(q.x + Math.cos(a) * (R + 3 + j * 2 + bb) - 1, q.y + Math.sin(a) * (R + 3 + j * 2 + bb) - 1, 2.5 - j * 0.4, 2.5 - j * 0.4, CHARS[k].col);
+      }
     });
     // after 10 s some sparkles circle round the caganer, closer and closer
-    if (!s.win && s.rt > 10) { const rr = Math.max(8, 60 - (s.rt - 10) * 6); for (let i = 0; i < 3; i++) { const a = G.time * 2 + i * 2.1; rect(s.cag.x + Math.cos(a) * rr, s.cag.y + Math.sin(a) * rr * 0.6, 2, 2, '#fff6b0'); } }
+    if (!s.win && s.rt > 7) { const rr = Math.max(8, 60 - (s.rt - 7) * 6); for (let i = 0; i < 3; i++) { const a = G.time * 2 + i * 2.1; rect(s.cag.x + Math.cos(a) * rr, s.cag.y + Math.sin(a) * rr * 0.6, 2, 2, '#fff6b0'); } }
     if (s.win) {
       ring(s.cag.x, s.cag.y, 9 + Math.sin(G.time * 8) * 2, '#ffd84a', 2);
       txt(s.win === 'ningu' ? 'Era aquí!' : 'L\'ha trobat ' + art(s.win) + '!', 160, 34, { f: 'J', al: 'c', c: '#ffd84a', o: '#1a1020' });
@@ -4317,14 +4814,14 @@ MINIJOCS.campanades = {
   init() {
     const s = { t: 0, done: false, strikes: [], k: {}, swing: 0, last: 0 };
     let t = 2.0; for (let i = 0; i < 12; i++) { s.strikes.push(t); t += 1.55 - i * 0.03; }
-    ORDRE.forEach(k => s.k[k] = { n: 0, hit: new Set(), lock: 0, chew: 0, plan: s.strikes.map(() => Math.random() < 0.72 + 0.1 * aj(k) ? rnd(-0.1, 0.3) : null) });
+    JUG.forEach(k => s.k[k] = { n: 0, hit: new Set(), lock: 0, chew: 0, plan: s.strikes.map(() => Math.random() < 0.72 + 0.1 * aj(k) ? rnd(-0.1, 0.3) : null) });
     return s;
   },
   update(s, dt) {
     const prev = s.t; s.t += dt;
-    s.strikes.forEach((st, i) => { if (prev < st && s.t >= st) { s.swing = 1; s.last = i + 1; beep(N(50), 1.3, 'triangle', 0.14); beep(N(62), 0.9, 'sine', 0.06); } });
+    s.strikes.forEach((st, i) => { if (prev < st && s.t >= st) { s.swing = 1; s.last = i + 1; sfx.bellStroke(i); } });
     s.swing = Math.max(0, s.swing - dt * 1.2);
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; q.lock = Math.max(0, q.lock - dt); q.chew = Math.max(0, q.chew - dt);
       let press = false;
       if (isHuman(k)) press = pr(k, 'a');
@@ -4333,11 +4830,11 @@ MINIJOCS.campanades = {
       if (q.lock > 0) return;
       const w1 = 0.3 * (1 + 0.8 * aj(k)), w2 = 0.5 * (1 + 0.8 * aj(k));
       const i = s.strikes.findIndex((st, j) => !q.hit.has(j) && s.t > st - w1 && s.t < st + w2);
-      if (i >= 0) { q.hit.add(i); q.n++; q.chew = 0.4; sfx.pop(); } else q.lock = 0.3;
+      if (i >= 0) { q.hit.add(i); q.n++; q.chew = 0.4; sfx.pop(); fx(k, 'good', q.n); } else { q.lock = 0.3; pop(colX(JUG.indexOf(k)), 112, 'Massa aviat!', '#ffffff', '#5a3a2a'); }
     });
     if (s.t > s.strikes[11] + 1.4) s.done = true;
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   fmt: v => v + ' grans',
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -4360,8 +4857,8 @@ MINIJOCS.campanades = {
     pline(160, 76, 160 + Math.sin((mn - 1) * 0.6) * 11, 76 - Math.cos((mn - 1) * 0.6) * 11, '#1a1010', 2);
     pline(160, 76, 160, 68, '#1a1010', 3); disc(160, 76, 1.5, '#c8342c');
     if (s.last && s.swing > 0.3) txt(String(s.last), 160, 94, { f: 'J', sz: 40, al: 'c', c: '#ffd84a', o: '#1a1020' });
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const cx = 40 + i * 80;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const cx = colX(i);
       sprC(ctx, q.chew > 0 ? k + '_hit' : k + '_stand', 0, cx, 156, false);
       if (q.chew > 0) txt('ñam!', cx, 118, { al: 'c', c: '#fff', o: CHARS[k].fosc });
       rect(cx - 16, 160, 32, 4, '#f4f4f4'); rect(cx - 14, 164, 28, 2, '#c8c8d0');
@@ -4375,15 +4872,15 @@ MINIJOCS.campanades = {
 /* ---- EL TORTELL DE REIS: in turns, pick a slice; the little figure makes you king, the bean pays! ---- */
 MINIJOCS.tortell = {
   col: '#c89048', emoji: '🎂', curt: 'Tortell', icona: 'tortell',
-  titol: 'El tortell de Reis', instr: ['Per torns: tria un tros de tortell.', 'Qui troba la figureta és el rei!'], N: 8, CX: 160, CY: 96,
+  titol: 'El tortell de Reis', instr: ['Per torns: tria un tros de tortell.', 'Qui troba la figureta és el rei!'], N: 8, CX: 160, CY: 96, noProva: true,
   mando(k, s) {
-    if (s.phase === 'tria' && ORDRE[s.turn % 4] === k) return { mode: 'pad', text: 'Tria un tros!', botons: [{ id: 'e', label: '◀' }, { id: 'a', label: 'AGAFA', color: 'verd' }, { id: 'd', label: '▶' }] };
-    return { mode: 'espera', text: s.phase === 'tria' ? 'Tria ' + art(ORDRE[s.turn % 4]) : 'Mira la tele!' };
+    if (s.phase === 'tria' && JUG[s.turn % JUG.length] === k) return { mode: 'pad', text: 'Tria un tros!', botons: [{ id: 'e', label: '◀' }, { id: 'a', label: 'AGAFA', color: 'verd' }, { id: 'd', label: '▶' }] };
+    return { mode: 'espera', text: s.phase === 'tria' ? 'Tria ' + art(JUG[s.turn % JUG.length]) : 'Mira la tele!' };
   },
   init() {
     const idx = [...Array(this.N).keys()].sort(() => Math.random() - 0.5);
     const s = { t: 0, done: false, fig: idx[0], fava: idx[1], taken: {}, turn: 0, sel: 0, phase: 'tria', tt: 0, k: {}, rei: null };
-    ORDRE.forEach(k => s.k[k] = { trossos: 0, fava: false, rei: false });
+    JUG.forEach(k => s.k[k] = { trossos: 0, fava: false, rei: false });
     s.sel = this.nextFree(s, -1, 1); return s;
   },
   // the ring cake, pixel by pixel at full resolution: each slice a top (golden) and a side (darker), the chosen one lifted
@@ -4423,11 +4920,11 @@ MINIJOCS.tortell = {
   nextFree(s, from, dir) { for (let i = 1; i <= this.N; i++) { const j = ((from + dir * i) % this.N + this.N) % this.N; if (s.taken[j] == null) return j; } return from; },
   update(s, dt) {
     s.t += dt; s.tt += dt;
-    const k = ORDRE[s.turn % 4];
+    const k = JUG[s.turn % JUG.length];
     if (s.phase === 'mostra') {
       if (s.tt > 2.6) {
         if (s.rei || Object.keys(s.taken).length >= this.N) { s.done = true; return; }
-        s.turn++; s.phase = 'tria'; s.tt = 0; s.sel = this.nextFree(s, s.sel, 1); ORDRE.forEach(o => P[o].bq = {}); refreshMando(s);
+        s.turn++; s.phase = 'tria'; s.tt = 0; s.sel = this.nextFree(s, s.sel, 1); JUG.forEach(o => P[o].bq = {}); refreshMando(s);
       }
       return;
     }
@@ -4443,12 +4940,12 @@ MINIJOCS.tortell = {
     }
     if (pick) {
       s.cpuPlan = null; s.taken[s.sel] = k; s.k[k].trossos++; s.phase = 'mostra'; s.tt = 0;
-      if (s.sel === s.fig) { s.k[k].rei = true; s.rei = k; sfx.win(); }
-      else if (s.sel === s.fava) { s.k[k].fava = true; sfx.oca(); } else sfx.land();
+      if (s.sel === s.fig) { s.k[k].rei = true; s.rei = k; sfx.win(); fx(k, 'win', 1); confettiMJ(160, 80); }
+      else if (s.sel === s.fava) { s.k[k].fava = true; sfx.oca(); fx(k, 'bad', 0); } else sfx.land();
       refreshMando(s);
     }
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => { const q = s.k[k]; o[k] = q.rei ? 10 : q.fava ? 0 : 1; }); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => { const q = s.k[k]; o[k] = q.rei ? 10 : q.fava ? 0 : 1; }); return o; },
   fmt: (v) => v >= 10 ? 'rei!' : v === 0 ? 'la fava!' : 'un tros',
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -4457,7 +4954,7 @@ MINIJOCS.tortell = {
       for (let a = 0; a < 6.28; a += 0.2) { g.fillStyle = '#c8342c'; g.fillRect(Math.round(160 + Math.cos(a) * 126), Math.round(100 + Math.sin(a) * 59), 2, 2); }
       cfill(g, '#b8b4c8', t => t.ellipse(160, 101, 66, 54, 0, 0, 7)); cfill(g, '#e8e4f0', t => t.ellipse(160, 98, 66, 54, 0, 0, 7));
     }), 0, 0);
-    const k = ORDRE[s.turn % 4];
+    const k = JUG[s.turn % JUG.length];
     const key = JSON.stringify([s.taken, s.sel, s.phase]);
     if (this._ck !== key) { this._ck = key; this._cake = this.cake(s); }
     ctx.drawImage(this._cake, this.CX - 80, this.CY - 64, 160, 128);
@@ -4467,7 +4964,7 @@ MINIJOCS.tortell = {
       else if (s.sel === s.fava) { disc(x, y, 3, '#8a5a2a'); txt('La fava! Paga el tortell!', 160, 8, { f: 'J', al: 'c', c: '#fff', o: '#1a1020' }); }
       else txt('Res! Bon profit!', 160, 8, { f: 'J', al: 'c', c: '#fff', o: '#1a1020' });
     } else txt('Tria ' + art(k), 160, 8, { f: 'J', al: 'c', c: '#fff', o: CHARS[k].fosc });
-    ORDRE.forEach((o, i) => {
+    JUG.forEach((o, i) => {
       const x = [26, 294, 26, 294][i], y = [90, 90, 172, 172][i];
       sprC(ctx, o === k && s.phase === 'tria' ? o + '_wave' : o + '_stand', Math.floor(G.time * 3) % 2, x, y, i % 2 === 1);
       const q = s.k[o]; const h = sprH(o);
@@ -4475,70 +4972,6 @@ MINIJOCS.tortell = {
       if (q.fava) txt('fava', x, y - h - 12, { al: 'c', c: '#f4d0a0', o: '#3a1a0a' });
       nameTag(o, x, y + 1 > 170 ? y - h - 26 : y + 2);
     });
-  },
-};
-
-/* ---- CARAMELS O CARBÓ?: tilt the basket, catch the sweets, avoid the coal ---- */
-MINIJOCS.carta = {
-  col: '#4a4a5a', emoji: '🍬', curt: 'Caramels o carbó', icona: 'carta',
-  titol: 'Caramels o carbó?', instr: ['Inclina el mòbil per moure la cistella.', 'Agafa caramels, no el carbó!'], durada: 22,
-  mando: PAD_TILT('Caramels sí, carbó no!'),
-  init() { const s = { t: 0, done: false, items: [], spawn: 0, cam: -30, k: {} }; ORDRE.forEach((k, i) => s.k[k] = { bx: 40 + i * 80, n: 0, soot: 0, cx: 0 }); return s; },
-  half(k) { return 11 * (1 + 0.8 * aj(k)); },
-  update(s, dt) {
-    s.t += dt; if (s.t >= this.durada) { s.done = true; return; }
-    s.cam += 26 * dt; if (s.cam > 350) s.cam = -30;
-    s.spawn -= dt;
-    if (s.spawn <= 0) { s.spawn = rnd(0.3, 0.5); const coal = Math.random() < 0.28; s.items.push({ x: rnd(16, 304), y: 44, v: rnd(40, 60), coal, c: COLS_REGAL[Math.floor(Math.random() * 6)] }); }
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; q.soot = Math.max(0, q.soot - dt); let want;
-      if (isHuman(k)) want = 160 + tiltOf(k).x * 150;
-      else {
-        const sw = s.items.filter(it => !it.coal && it.y < 150).sort((a, b) => b.y - a.y)[0]; want = sw ? sw.x : q.bx;
-        const cl = s.items.find(it => it.coal && it.y > 105 && Math.abs(it.x - q.bx) < 14); if (cl) want = q.bx + (q.bx > cl.x ? 24 : -24);
-        q.cx = cpuSteer(q.cx, clamp((want - 160) / 150, -1, 1), dt * 1.3); want = 160 + q.cx * 150;
-      }
-      q.bx += clamp(want - q.bx, -220 * dt, 220 * dt); q.bx = clamp(q.bx, 12, 308);
-    });
-    s.items.forEach(it => {
-      it.v += 30 * dt; it.y += it.v * dt;
-      if (!it.gone && it.y >= 150 && it.y < 160) {
-        const k = ORDRE.filter(k => Math.abs(it.x - s.k[k].bx) < (it.coal ? 0.7 : 1) * this.half(k)).sort((a, b) => Math.abs(it.x - s.k[a].bx) - Math.abs(it.x - s.k[b].bx))[0];
-        if (k) { it.gone = true; if (it.coal) { s.k[k].n = Math.max(0, s.k[k].n - 1); s.k[k].soot = 1.2; sfx.ploof(); } else { s.k[k].n++; sfx.pop(); } }
-      }
-    });
-    s.items = s.items.filter(it => !it.gone && it.y < 190);
-  },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
-  draw(s) {
-    ctx.drawImage(bgOnce(this, 'bg', g => {
-      dgrad(g, 0, 0, W, 130, [[0, '#0e1236'], [1, '#3a2a6a']], 8);
-      let r = seedR(13); for (let i = 0; i < 50; i++) { g.fillStyle = '#c8d0ff'; g.fillRect(Math.floor(r() * W), Math.floor(r() * 40), 1, 1); }
-      g.fillStyle = '#5a3a3a'; for (let x = 0; x < W; x += 30) { g.fillRect(x, 44, 28, 6); }   // the rooftops the page rides along
-      skyline(g, 132, '#24204a', 55);
-      kerb(g, 130); panot(g, 0, 134, W, 46, '#7a6a80'); for (let x = 40; x < W; x += 120) lamp(g, x, 132, 44);
-    }), 0, 0);
-    // the royal page on his camel, throwing from the rooftops
-    const step = Math.floor(G.time * 4) % 2;
-    drawProp('camel' + step, 32, 34, 16, 0, s.cam, 12, () => {
-      rect(-10, 22, 20, 8, '#c8a060'); rect(-10, 22, 20, 1, '#e8c890'); rect(-10, 29, 20, 1, '#a8804a'); rect(-6, 18, 8, 5, '#b8904a'); rect(-6, 18, 8, 1, '#d8b070');   // the hump
-      rect(8, 14, 4, 10, '#c8a060'); rect(10, 12, 6, 4, '#c8a060'); rect(15, 13, 1, 1, '#1a1a1a'); rect(12, 11, 2, 1, '#a8804a');
-      for (let i = 0; i < 4; i++) rect(-8 + i * 5, 30, 2, 3 + ((i + step) % 2), '#a88848');
-      rect(-11, 23, 1, 4, '#a88848');
-      rect(-4, 20, 10, 2, '#d8343a'); rect(-4, 20, 10, 1, '#f4c430');                               // the saddle cloth
-      rect(-3, 8, 6, 10, '#3a6ac8'); rect(-3, 8, 6, 1, '#6a9ae8'); rect(2, 9, 1, 9, '#2a4a98');
-      rect(-2, 4, 4, 4, '#f0c8a0'); rect(1, 5, 1, 1, '#1a1a1a'); rect(-3, 2, 6, 2, '#d8343a'); rect(-3, 1, 6, 1, '#f4c430');
-      rect(3, 10, 4, 2, '#3a6ac8'); rect(6, 9, 2, 2, '#f0c8a0');
-    });
-    s.items.forEach(it => { if (it.coal) { rect(it.x - 3, it.y - 2, 6, 5, '#1a1a1e'); rect(it.x - 1, it.y - 2, 2, 1, '#5a5a6a'); } else { rect(it.x - 2, it.y - 1, 4, 3, it.c); rect(it.x - 3, it.y, 1, 1, it.c); rect(it.x + 2, it.y, 1, 1, it.c); } });
-    ORDRE.forEach(k => {
-      const q = s.k[k]; const half = Math.round(this.half(k));
-      sprC(ctx, k + '_jump', 0, q.bx, 178, false);
-      if (q.soot > 0) { const h = sprH(k); rect(q.bx - 3, 178 - h + 3, 7, 3, 'rgba(20,20,20,.8)'); txt('Carbó!', q.bx, 128, { al: 'c', c: '#fff', o: '#1a1a1a' }); }
-      basket(q.bx, 155, half, CHARS[k].col, false);
-    });
-    chips(k => s.k[k].n);
-    timeBar(s.t / this.durada);
   },
 };
 
@@ -4551,7 +4984,7 @@ MINIJOCS.pastorets = {
   init() {
     const s = { t: 0, done: false, sheep: [], devils: [], nextDevil: 6, k: {} };
     for (let i = 0; i < 12; i++) { let x, y; do { x = rnd(20, 300); y = rnd(40, 168); } while (x > 110 && x < 210 && y > 80 && y < 150); s.sheep.push({ x, y, vx: 0, vy: 0, pen: null }); }
-    ORDRE.forEach((k, i) => s.k[k] = { x: [40, 280, 40, 280][i], y: [50, 50, 160, 160][i], n: 0, tgt: null, cx: 0, cy: 0, flip: i % 2 === 1 });
+    JUG.forEach((k, i) => s.k[k] = { x: [40, 280, 40, 280][i], y: [50, 50, 160, 160][i], n: 0, tgt: null, cx: 0, cy: 0, flip: i % 2 === 1 });
     return s;
   },
   inPen(x, y) { const p = this.PEN; return x > p.x0 + 3 && x < p.x1 - 3 && y > p.y0 + 3 && y < p.y1 - 1; },
@@ -4560,7 +4993,7 @@ MINIJOCS.pastorets = {
     const free = s.sheep.filter(sh => !sh.pen);
     if (!free.length || s.t >= this.durada) { s.done = true; return; }
     const pcx = (this.PEN.x0 + this.PEN.x1) / 2, pcy = (this.PEN.y0 + this.PEN.y1) / 2;
-    ORDRE.forEach(k => {
+    JUG.forEach(k => {
       const q = s.k[k]; let vx, vy;
       if (isHuman(k)) { const t = tiltOf(k); vx = t.x * 80; vy = t.y * 80; }
       else {
@@ -4577,19 +5010,19 @@ MINIJOCS.pastorets = {
     s.sheep.forEach(sh => {
       if (sh.pen) return;
       let fx = 0, fy = 0;
-      ORDRE.forEach(k => { const q = s.k[k]; const d = dist(sh.x, sh.y, q.x, q.y); if (d < 30 && d > 0.1) { fx += (sh.x - q.x) / d * (30 - d) * 3.2; fy += (sh.y - q.y) / d * (30 - d) * 3.2; } });
+      JUG.forEach(k => { const q = s.k[k]; const d = dist(sh.x, sh.y, q.x, q.y); if (d < 30 && d > 0.1) { fx += (sh.x - q.x) / d * (30 - d) * 3.2; fy += (sh.y - q.y) / d * (30 - d) * 3.2; } });
       s.devils.forEach(dv => { const d = dist(sh.x, sh.y, dv.x, dv.y); if (d < 44 && d > 0.1) { fx += (sh.x - dv.x) / d * (44 - d) * 4; fy += (sh.y - dv.y) / d * (44 - d) * 4; } });
       if (Math.random() < dt) { sh.wx = rnd(-8, 8); sh.wy = rnd(-8, 8); }
       sh.vx += (fx + (sh.wx || 0)) * dt; sh.vy += (fy + (sh.wy || 0)) * dt; sh.vx *= 1 - 2.5 * dt; sh.vy *= 1 - 2.5 * dt;
       const sp = Math.hypot(sh.vx, sh.vy); if (sp > 60) { sh.vx *= 60 / sp; sh.vy *= 60 / sp; }
       sh.x = clamp(sh.x + sh.vx * dt, 6, 314); sh.y = clamp(sh.y + sh.vy * dt, 40, 174);
       if (this.inPen(sh.x, sh.y)) {
-        const k = ORDRE.slice().sort((a, b) => dist(sh.x, sh.y, s.k[a].x, s.k[a].y) - dist(sh.x, sh.y, s.k[b].x, s.k[b].y))[0];
+        const k = JUG.slice().sort((a, b) => dist(sh.x, sh.y, s.k[a].x, s.k[a].y) - dist(sh.x, sh.y, s.k[b].x, s.k[b].y))[0];
         sh.pen = dist(sh.x, sh.y, s.k[k].x, s.k[k].y) < 60 ? k : 'sola'; if (sh.pen !== 'sola') s.k[k].n++; sfx.pop();
       }
     });
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].n); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].n); return o; },
   draw(s) {
     const p = this.PEN;
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -4618,7 +5051,7 @@ MINIJOCS.pastorets = {
       });
       if (sh.pen && sh.pen !== 'sola') rect(x - 1, y - 7, 2, 1, CHARS[sh.pen].col);
     } }));
-    ORDRE.forEach(k => { const q = s.k[k]; things.push({ y: q.y, f: () => { ring(q.x, q.y, 6, CHARS[k].col); sprC(ctx, q.moving ? k + '_walk' : k + '_stand', q.moving ? Math.floor(G.time * 8) % 4 : 0, q.x, q.y, q.flip); const h = sprH(k); rect(q.x + (q.flip ? -7 : 6), q.y - h + 4, 1, h - 4, '#7a5030'); } }); });
+    JUG.forEach(k => { const q = s.k[k]; things.push({ y: q.y, f: () => { ring(q.x, q.y, 6, CHARS[k].col); sprC(ctx, q.moving ? k + '_walk' : k + '_stand', q.moving ? Math.floor(G.time * 8) % 4 : 0, q.x, q.y, q.flip); const h = sprH(k); rect(q.x + (q.flip ? -7 : 6), q.y - h + 4, 1, h - 4, '#7a5030'); } }); });
     s.devils.forEach(d => things.push({ y: d.y, f: () => {
       const x = Math.round(d.x), y = Math.round(d.y), hop = Math.abs(Math.sin(d.t * 8)) * 3;
       const r = d.vx > 0;
@@ -4641,18 +5074,28 @@ MINIJOCS.pastorets = {
 /* ---- CAGA TIÓ (reworked): hit on the beat; bashing away doesn't help ---- */
 MINIJOCS.tio = {
   col: '#a8642a', emoji: '🪵', curt: 'Caga Tió', icona: 'tio',
-  titol: 'Caga Tió', instr: ['Pica el Tió quan el bastó arribi', 'a baix (toca PICA o fes el gest)!'], BEAT: 0.62, NB: 18, FALL: 1.3, HITY: 100,
+  titol: 'Caga Tió', instr: ['Pica el Tió quan el bastó arribi', 'al cercle, cantant la cançó!'], BEAT: 0.78, NB: 16, FALL: 1.6, HITY: 100,
+  // the song of the Tió (an original tune), one note per syllable, with a little band on the beat
+  MEL: [67, 67, 69, 71, 67, 67, 69, 71, 69, 67, 74, 76, 74, 76, 74, 79], BAIX: [43, 50, 43, 50, 48, 50, 43, 50, 48, 50, 43, 48, 50, 48, 50, 43],
+  beatSound(i) {
+    if (!AC) return; const t = AC.currentTime + 0.01, half = this.BEAT / 2;
+    note('bell', this.MEL[i] + 12, t, 0.5, 0.7, 0.1); note('flute', this.MEL[i], t, this.BEAT * 0.8, 0.6, -0.1);
+    note('pizz', this.BAIX[i], t, 0.3, 0.8); note('kick', 60, t, 0.2, 0.6); note('wood', 70, t, 0.08, 0.6);
+    note('jingle', 60, t + half, 0.2, 0.5, 0.3); note('pizz', this.BAIX[i] + 12, t + half, 0.2, 0.5);
+    if (i === this.NB - 1) { note('crash', 60, t, 1.5, 0.6); note('brass', 79, t, 0.8, 0.6); note('brass', 74, t, 0.8, 0.5); }
+  },
+  VERS: ['Ca', 'ga', 'ti', 'ó,', 'a', 've', 'lla', 'nes', 'i', 'tor', 'ró!', 'Pi', 'ca,', 'pi', 'ca,', 'Ti-ó!'],
   mando: { mode: 'pad', flick: true, text: 'Pica al ritme!', botons: [{ id: 'a', label: 'PICA!' }] },
   init() {
     const s = { t: 0, done: false, beats: [], k: {} };
     for (let i = 0; i < this.NB; i++) s.beats.push(1.6 + i * this.BEAT);
-    ORDRE.forEach(k => s.k[k] = { regals: 0, hit: new Set(), lock: 0, anim: 0, pops: [], plan: s.beats.map(() => Math.random() < 0.7 + 0.1 * aj(k) ? rnd(-0.08, 0.12) : null), ok: 0 });
+    JUG.forEach(k => s.k[k] = { regals: 0, hit: new Set(), lock: 0, anim: 0, pops: [], plan: s.beats.map(() => Math.random() < 0.7 + 0.1 * aj(k) ? rnd(-0.08, 0.12) : null), ok: 0 });
     return s;
   },
   update(s, dt) {
     const prev = s.t; s.t += dt;
-    s.beats.forEach(b => { if (prev < b && s.t >= b) beep(110, 0.12, 'triangle', 0.1, 0, 60); });
-    ORDRE.forEach(k => {
+    s.beats.forEach((b, i) => { if (prev < b && s.t >= b) this.beatSound(i); });
+    JUG.forEach(k => {
       const q = s.k[k]; q.lock = Math.max(0, q.lock - dt); q.anim = Math.max(0, q.anim - dt * 5); q.ok = Math.max(0, q.ok - dt);
       q.pops.forEach(p => p.t += dt); q.pops = q.pops.filter(p => p.t < 0.6);
       let press = false;
@@ -4661,14 +5104,14 @@ MINIJOCS.tio = {
       if (!press) return;
       q.anim = 1;
       if (q.lock > 0) return;
-      const w = 0.22 * (1 + 0.8 * aj(k));
+      const w = 0.24 * (1 + 1.0 * aj(k));
       const i = s.beats.findIndex((b, j) => !q.hit.has(j) && Math.abs(s.t - b) < w);
-      if (i >= 0) { q.hit.add(i); q.regals++; q.ok = 0.3; q.pops.push({ t: 0, c: COLS_REGAL[q.regals % 6] }); sfx.pop(); }
-      else q.lock = 0.28;
+      if (i >= 0) { q.hit.add(i); q.regals++; q.ok = 0.3; q.pops.push({ t: 0, c: COLS_REGAL[q.regals % 6] }); sfx.pop(); fx(k, 'good', q.regals); if (Math.abs(s.t - s.beats[i]) < 0.08) pop(colX(JUG.indexOf(k)), 86, 'Perfecte!', '#fff2a0', CHARS[k].fosc); }
+      else { q.lock = 0.28; pop(colX(JUG.indexOf(k)), 86, 'Ups!', '#ffffff', '#5a3a2a'); }
     });
     if (s.t > s.beats[this.NB - 1] + 1) s.done = true;
   },
-  scores(s) { const o = {}; ORDRE.forEach(k => o[k] = s.k[k].regals); return o; },
+  scores(s) { const o = {}; JUG.forEach(k => o[k] = s.k[k].regals); return o; },
   fmt: v => v + ' regals',
   draw(s) {
     ctx.drawImage(bgOnce(this, 'bg', g => {
@@ -4682,8 +5125,8 @@ MINIJOCS.tio = {
       for (let x = 6; x < W; x += 10) { g.fillStyle = '#2a4a2a'; g.fillRect(x, 6 + Math.round(Math.sin(x / 20) * 2), 10, 2); g.fillStyle = ['#ff4a4a', '#ffd84a', '#4ad8ff', '#7aff7a'][(x / 10) % 4]; g.fillRect(x + 4, 9 + Math.round(Math.sin(x / 20) * 2), 2, 3); }
       planks(g, 130, 50, '#7a4a2a');
     }), 0, 0);
-    ORDRE.forEach((k, i) => {
-      const q = s.k[k]; const cx = 40 + i * 80, fy = 160;
+    JUG.forEach((k, i) => {
+      const q = s.k[k]; const cx = colX(i), fy = 160;
       // the falling sticks (notes) towards the hit mark
       rect(cx - 1, 22, 2, this.HITY - 22, 'rgba(0,0,0,.25)');
       ring(cx, this.HITY, 6, q.ok > 0 ? '#ffd84a' : '#f4e0c0', 2);
@@ -4700,47 +5143,14 @@ MINIJOCS.tio = {
       if (q.ok > 0) txt('Caga tió!', cx, 112, { al: 'c', c: '#ffd84a', sh: '#000' });
       nameTag(k, cx, 166);
     });
+    // the verse, syllable by syllable on the beat (karaoke)
+    const cur = s.beats.findIndex(b => s.t < b + this.BEAT / 2);
+    const line = cur < 11 ? [0, 11] : [11, 16]; let x = 160 - (line[1] - line[0]) * (line[0] ? 13 : 9.5);
+    for (let j = line[0]; j < line[1]; j++) { const sy = this.VERS[j], now = j === cur; const w = txt(sy, x, 26 - (now ? 3 : 0), { f: 'J', sz: 20, c: j < cur ? '#ffd84a' : now ? '#ffffff' : '#8a6a5a', o: '#1a0a0a', deep: now ? '#c8342c' : null }); x += w + (/[,!ó]$/.test(sy) ? 8 : 3); }
     chips(k => s.k[k].regals);
   },
 };
 
-/* ---- THE WELL (reworked): everyone tilts left-right (or ◀ ▶) to pull the rope together ---- */
-MINIJOCS.pou = {
-  col: '#6a6a7a', emoji: '🪣', curt: 'El pou', icona: 'pou', noPremis: true,
-  titol: 'Al pou!', instr: ['Tothom estira la corda: inclina el mòbil', 'a esquerra i dreta (o toca ◀ ▶)!'],
-  mando: { mode: 'pad', tilt: true, text: 'Estira! Esquerra, dreta...', botons: [{ id: 'e', label: '◀' }, { id: 'd', label: '▶' }] },
-  init(k) { const s = { t: 0, done: false, p: 0, who: k || 'ernest', k: {} }; ORDRE.forEach(o => s.k[o] = { side: 0, pull: 0, last: null }); return s; },
-  update(s, dt) {
-    s.t += dt; if (s.done) return;
-    ORDRE.forEach(k => {
-      const q = s.k[k]; q.pull = Math.max(0, q.pull - dt); let n = 0;
-      if (isHuman(k)) {
-        const x = tiltOf(k).x;
-        if (x > 0.35 && q.side !== 1) { q.side = 1; n++; } else if (x < -0.35 && q.side !== -1) { q.side = -1; n++; }
-        for (const id of ['e', 'd']) while (P[k].bq[id] > 0) { P[k].bq[id]--; if (id !== q.last) n++; q.last = id; }
-      } else if (Math.random() < 1.7 * dt) n = 1;
-      if (n) { s.p += n * 0.03 * (1 + 0.5 * aj(k)); q.pull = 0.25; if (isHuman(k)) sfx.tap(); }
-    });
-    if (s.t > 14) s.p += dt * 0.2;   // never stuck in the well
-    if (s.p >= 1) { s.p = 1; s.done = true; }
-  },
-  scores() { return {}; },
-  draw(s) {
-    ctx.drawImage(bgOnce(this, 'bg', g => { dgrad(g, 0, 0, W, H, [[0, '#0e1236'], [0.6, '#2a2a6a'], [1, '#5a3a78']], 8); skyline(g, 140, '#1c1a3a', 9); dgrad(g, 0, 140, W, 40, [[0, '#d8dcf0'], [1, '#a8aed0']], 4); }), 0, 0);
-    const wx = 100, wy = 150, k = s.who, rise = s.p * 30;
-    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, wy - 14); ctx.clip();
-    sprC(ctx, s.p >= 1 ? k + '_jump' : k + '_wave', Math.floor(G.time * 3) % 2, wx, wy + 14 - rise, false);
-    ctx.restore();
-    rect(wx - 22, wy - 16, 44, 18, '#3a3a48'); for (let y = 0; y < 3; y++) for (let x = 0; x < 5; x++) rect(wx - 21 + x * 9 + (y % 2) * 4, wy - 15 + y * 6, 7, 4, y % 2 ? '#8a8a9a' : '#a0a0b0');
-    rect(wx - 20, wy - 50, 3, 34, '#6a4424'); rect(wx + 17, wy - 50, 3, 34, '#6a4424');
-    rect(wx - 26, wy - 56, 52, 6, '#8a4a2a'); rect(wx - 22, wy - 60, 44, 4, '#a85a32'); rect(wx - 26, wy - 53, 52, 2, '#e8eaf8');
-    pline(wx + 3, wy - 20 - rise * 0.2, wx + 2, wy - 46, '#d8b878', 2); pline(wx + 2, wy - 46, 300, wy - 14, '#d8b878', 2);
-    let i = 0;
-    ORDRE.forEach(x => { if (x === k) return; const hx = 160 + i * 46; i++; const q = s.k[x]; sprC(ctx, q.pull > 0 ? x + '_walk' : x + '_stand', q.pull > 0 ? Math.floor(G.time * 12) % 4 : 0, hx - (q.pull > 0 ? 2 : 0), wy + 4, true); nameTag(x, hx, wy + 8); });
-    rect(110, 20, 100, 8, '#1a1020'); rect(111, 21, Math.round(98 * s.p), 6, '#3fae4a');
-    txt(s.p >= 1 ? 'Visca! Ja ha sortit!' : 'Estireu! ' + Art(k) + ' és al pou', 160, 32, { al: 'c', c: '#fff', o: '#1a1020' });
-  },
-};
 
 /* ---------- start ---------- */
 (async function start() {
@@ -4752,6 +5162,6 @@ MINIJOCS.pou = {
   if (MINIJOCS[QS.get('practica')]) setTimeout(() => practicar(QS.get('practica')), 600);
 })();
 // for the tests
-window.__oca = { G, P, CONFIG, MINIJOCS, sala: () => SALA, get T() { return T; }, LLISTA, comencar, practicar, minijoc, resetQR: () => { QRC = null; } };
+window.__oca = { G, P, CONFIG, MINIJOCS, sala: () => SALA, get T() { return T; }, LLISTA, comencar, practicar, minijoc, setJug: j => { JUG = j; }, pouDesitjos, get JUG() { return JUG; }, resetQR: () => { QRC = null; } };
 </script>
 </body></html>
