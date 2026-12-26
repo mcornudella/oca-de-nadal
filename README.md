@@ -21,7 +21,7 @@ All the text in the game is in Catalan.
 - **Your turn:** roll the dice by shaking the phone or tapping it. Only the player whose turn it is moves.
 - **Every square is a minigame,** and everyone plays it at the same time. The order of finish gives stars. The first time a game appears, a practice round comes first, and it doesn't count.
 - **Special squares:**
-  - Geese (*d'oca a oca i tiro perquè em toca*): jump to the next goose.
+  - Geese: you roll the dice again.
   - The sled: rush down the hill.
   - The wishing well: spin a wheel of prizes.
 - **The end:** whoever reaches the **Pessebre** first gets +5 stars, and the game ends. The player with the most stars wins. Everyone gets a medal.
@@ -44,7 +44,7 @@ A game takes about 10 minutes with 2 players and about 20 with 4.
 | Fem castell! | Drop the castellers on the tower |
 | On són els regals? | Torch in the dark room |
 | Troba el caganer | Magnifying glass |
-| Les dotze campanades | A grape on each bell stroke |
+| Un, dos, tres, pica paret! | Walk with the joystick while l'àvia counts, freeze when she turns |
 | El tortell de Reis | In turns: who finds the king? |
 | Els Pastorets | Herd the sheep, avoid the devils |
 
