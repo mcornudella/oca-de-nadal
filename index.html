@@ -3265,8 +3265,9 @@ for (let c = 1; c <= 10; c++) RING.push([c, 5]);
 for (let r = 4; r >= 1; r--) RING.push([10, r]);
 const OCAS = [5, 9, 14, 18, 23, 27, 32, 36, 41, 45];
 const TRINEU = 6, TRINEU_FINS = 12, POU = 31;
-// the order the minigames appear on the board (all 17 come round about twice); the practice list uses the same order
-const LLISTA = ['cav', 'sacs', 'tio', 'regals', 'salt', 'canelons', 'patinatge', 'picaparet', 'caganer', 'pilota', 'tortell', 'baixada', 'boles', 'castell', 'pastorets'];
+// the order the minigames appear on the board (35 game squares: all 15 come round at least twice); the practice list uses the same order
+// the first five come round three times (family choice, 26 Dec 2026): sled, castell, cavalcada, sacks, long jump
+const LLISTA = ['baixada', 'castell', 'cav', 'sacs', 'salt', 'tio', 'regals', 'canelons', 'patinatge', 'picaparet', 'caganer', 'pilota', 'tortell', 'boles', 'pastorets'];
 let T = [];
 function buildBoard() {
   const cyc = LLISTA.filter(id => MINIJOCS[id]); let n = 0; T = [];
@@ -3433,8 +3434,9 @@ function drawHUD() {
     headChip(k, x + 3, y + 6);
     txt(CHARS[k].nom, x + 21, y + 3, { c: '#fff', sh: '#000' });
     const p = P[k].pos;
-    txt(!isHuman(k) && G.scene !== 'titol' ? 'sense mòbil' : p >= META ? 'Pessebre!' : (p ? 'casella ' + p : 'sortida'), x + 21, y + 12, { c: isHuman(k) || G.scene === 'titol' ? '#fff6d0' : '#ffb0a0', sh: '#000' });
-    puntsTxt(String(P[k].punts), x + 73, y + 12);
+    const off = !isHuman(k) && G.scene !== 'titol' && Math.floor(G.time / 1.5) % 2;   // without a phone: the label takes turns with the square number
+    txt(off ? 'sense mòbil' : p >= META ? 'Pessebre!' : (p ? 'casella ' + p : 'sortida'), x + 21, y + 12, { c: off ? '#ffb0a0' : '#fff6d0', sh: '#000' });
+    if (!off) puntsTxt(String(P[k].punts), x + 73, y + 12);
   });
 }
 function token(k, x, y, big) {
@@ -3641,12 +3643,16 @@ async function tirarDau(k) {
   G.dau = null;
   return v;
 }
+// you must land exactly on the Pessebre: with too many points you get there and bounce back the rest
 async function moure(k, n) {
-  for (let i = 0; i < n && P[k].pos < META; i++) {
-    P[k].pos++; P[k].hop = 1; sfx.step();
+  let dir = 1;
+  for (let i = 0; i < n; i++) {
+    if (P[k].pos >= META) { dir = -1; sfx.boing(); }
+    P[k].pos += dir; P[k].hop = 1; sfx.step();
     const t0 = G.time; while (G.time - t0 < 0.26) { P[k].hop = 1 - (G.time - t0) / 0.26; await wait(16); }
     P[k].hop = 0;
   }
+  if (dir < 0) await bannerMsg("T'has passat!", 'Enrere fins a la casella ' + P[k].pos, 1800, '#7a3a1a');
 }
 async function saltar(k, to) {   // a big jump straight to a square (oca, sled)
   P[k].hop = 1; await wait(200); P[k].pos = to; sfx.land(); await wait(250); P[k].hop = 0; await wait(300);
